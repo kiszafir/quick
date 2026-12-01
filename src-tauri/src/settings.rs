@@ -13,12 +13,12 @@ use crate::error::{AppError, AppResult};
 
 /// URL of the `quick-proxy` Cloudflare Worker (shared-key mode).
 ///
-/// This is a plain public URL, not a secret. Set it at build time with the
-/// `QUICK_BACKEND_URL` env var (CI does this from a repo variable), or edit
-/// the fallback below after deploying the Worker.
+/// This is a plain public URL, not a secret. The `QUICK_BACKEND_URL` env var
+/// overrides it at build time (e.g. `http://localhost:8787` for a local
+/// Worker, or a repo variable in CI).
 pub const BACKEND_URL: &str = match option_env!("QUICK_BACKEND_URL") {
     Some(url) => url,
-    None => "https://quick-proxy.YOUR-SUBDOMAIN.workers.dev",
+    None => "https://quick-proxy.quick-nb.workers.dev",
 };
 
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";

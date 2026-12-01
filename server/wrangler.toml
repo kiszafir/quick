@@ -7,7 +7,7 @@ compatibility_date = "2026-11-01"
 # then paste the printed id below.
 [[kv_namespaces]]
 binding = "QUICK_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "efaffaa78a9b44ca94af003faa662034"
 
 # Non-secret configuration. (ADMIN_PASSWORD is a secret — never put it here:
 #   npx wrangler secret put ADMIN_PASSWORD )
