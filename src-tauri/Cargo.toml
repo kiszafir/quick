@@ -1,0 +1,47 @@
+[package]
+name = "quick"
+version = "0.1.0"
+description = "quick — select text, press a hotkey, get an AI answer in a tiny overlay"
+authors = ["quick"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+# The `_lib` suffix avoids a name clash with the binary on Windows (cargo#8519).
+name = "quick_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "quick"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# HTTP + streaming (rustls: no OpenSSL headaches on CI).
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["time"] }
+
+# OS keychain: macOS Keychain / Windows Credential Manager.
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+
+# Synthesises the "copy" keystroke used to capture the current selection.
+enigo = "0.6"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

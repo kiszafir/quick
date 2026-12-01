@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Frontend build output
+dist/
+*.tsbuildinfo
+
+# Rust / Tauri build output
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Cloudflare Worker local state & secrets
+server/.wrangler/
+server/.dev.vars
+server/node_modules/
+
+# Local env / secrets — never commit these
+.env
+.env.*
+!.env.example
+*.local
+.claude/settings.local.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

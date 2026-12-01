@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `npm run dev` (local only — .dev.vars is gitignored).
+ADMIN_PASSWORD=gyoradminapp

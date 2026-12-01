@@ -1,0 +1,26 @@
+{
+  "name": "quick",
+  "private": true,
+  "version": "0.1.0",
+  "description": "quick — select text, press a hotkey, get an AI answer in a tiny overlay.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "build:mac": "CI=true tauri build --bundles app,dmg",
+    "icons": "python3 scripts/gen_icons.py && tauri icon src-tauri/icons/source-1024.png"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "dompurify": "^3.5.0",
+    "marked": "^18.4.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0"
+  }
+}

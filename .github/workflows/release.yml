@@ -1,0 +1,73 @@
+# Builds quick for macOS (Apple Silicon + Intel .dmg) and Windows (.msi + .exe)
+# and attaches the installers to a draft GitHub Release whenever a version
+# tag (v*) is pushed. Builds are unsigned.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # needed to create the release and upload assets
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            rust_targets: aarch64-apple-darwin
+          - platform: macos-latest
+            args: --target x86_64-apple-darwin
+            rust_targets: x86_64-apple-darwin
+          - platform: windows-latest
+            args: ""
+            rust_targets: ""
+
+    runs-on: ${{ matrix.platform }}
+    env:
+      # Public Worker URL baked into the app (set it under
+      # Settings → Secrets and variables → Actions → Variables).
+      QUICK_BACKEND_URL: ${{ vars.QUICK_BACKEND_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "quick ${{ github.ref_name }}"
+          releaseBody: |
+            Unsigned builds.
+            - macOS: open the .dmg, drag quick to Applications, then right-click → Open the first time.
+            - Windows: run the .msi or -setup.exe; on SmartScreen choose "More info → Run anyway".
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}

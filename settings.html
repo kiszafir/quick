@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>quick — Beállítások</title>
+  </head>
+  <body>
+    <div class="layout">
+      <!-- Sidebar -->
+      <aside class="side">
+        <div class="brand">
+          <span class="logo"></span>
+          <div>
+            <div class="name">quick</div>
+            <div class="sub">AI a kijelölésedhez</div>
+          </div>
+        </div>
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="general" role="tab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+            Általános
+          </button>
+          <button class="tab" data-tab="ai" role="tab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z" /></svg>
+            AI és kulcs
+          </button>
+          <button class="tab" data-tab="admin" role="tab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z" /><path d="M9.5 12l1.8 1.8 3.4-3.6" /></svg>
+            Admin
+          </button>
+        </nav>
+        <div class="mode-card">
+          <div class="mode-label">Aktív mód</div>
+          <div id="mode-badge" class="badge">…</div>
+          <div id="mode-hint" class="mode-hint"></div>
+        </div>
+      </aside>
+
+      <!-- Content -->
+      <main class="content">
+        <!-- GENERAL -->
+        <section class="panel active" data-panel="general">
+          <h1>Általános</h1>
+          <p class="lead">Jelölj ki szöveget bárhol, nyomd meg a gyorsbillentyűt, és a válasz megjelenik a sarokban.</p>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <label>Gyorsbillentyű</label>
+                <span class="help">Kattints a mezőbe, majd nyomd le az új kombinációt.</span>
+              </div>
+              <button id="hotkey" class="hotkey" type="button"></button>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label>Sarok</label>
+                <span class="help">Hol jelenjen meg a válaszablak.</span>
+              </div>
+              <div class="segmented" id="corner">
+                <button type="button" data-value="bottom-left">Bal alsó</button>
+                <button type="button" data-value="bottom-right">Jobb alsó</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label for="opacity">Átlátszóság</label>
+                <span class="help">A válaszablak fedettsége.</span>
+              </div>
+              <div class="slider">
+                <input id="opacity" type="range" min="30" max="100" step="1" />
+                <span id="opacity-value" class="value"></span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label>Ablak helyzete</label>
+                <span class="help">Az ablak húzható; a quick megjegyzi, hová tetted.</span>
+              </div>
+              <button id="reset-pos" class="btn" type="button">Visszaállítás a sarokba</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <label for="auto-dismiss">Automatikus bezárás</label>
+                <span class="help">A kész válasz után bezárja az ablakot (rámutatáskor szünetel).</span>
+              </div>
+              <div class="inline">
+                <input id="auto-dismiss-secs" class="num" type="number" min="3" max="600" />
+                <span class="unit">mp</span>
+                <label class="switch"><input id="auto-dismiss" type="checkbox" /><span></span></label>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label for="launch-at-login">Indítás bejelentkezéskor</label>
+                <span class="help">A quick a tálcán / menüsoron fut a háttérben.</span>
+              </div>
+              <label class="switch"><input id="launch-at-login" type="checkbox" /><span></span></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI -->
+        <section class="panel" data-panel="ai">
+          <h1>AI és kulcs</h1>
+          <p class="lead">Saját API-kulccsal a quick közvetlenül a szolgáltatót hívja. Kulcs nélkül a közös kulcsot használja (ha elérhető).</p>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <label>Szolgáltató</label>
+                <span class="help" id="provider-help"></span>
+              </div>
+              <div class="segmented" id="provider">
+                <button type="button" data-value="openai-compatible">OpenAI-kompatibilis</button>
+                <button type="button" data-value="anthropic">Anthropic</button>
+              </div>
+            </div>
+            <div class="stack">
+              <label for="api-key" id="api-key-label">Saját API-kulcs</label>
+              <div class="key-row">
+                <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" />
+                <button id="save-key" class="btn primary" type="button">Kulcs mentése</button>
+                <button id="clear-key" class="btn ghost danger-text" type="button">Törlés</button>
+              </div>
+              <span id="key-state" class="help"></span>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="stack">
+              <label for="base-url">Alap-URL</label>
+              <input id="base-url" type="url" spellcheck="false" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="stack">
+              <label for="model">Modell</label>
+              <input id="model" type="text" spellcheck="false" placeholder="gpt-4o-mini" />
+            </div>
+            <div class="stack">
+              <label for="system-prompt">Rendszer-prompt</label>
+              <textarea id="system-prompt" rows="3" placeholder="Answer concisely and clearly."></textarea>
+            </div>
+          </div>
+
+          <div class="test-row">
+            <button id="test" class="btn" type="button">Kapcsolat tesztelése</button>
+            <span id="test-result" class="result"></span>
+          </div>
+        </section>
+
+        <!-- ADMIN -->
+        <section class="panel" data-panel="admin">
+          <h1>Admin</h1>
+          <p class="lead">A közös kulcs kezelése a quick szerveren. A kulcs csak a szerveren tárolódik, az appba sosem kerül.</p>
+
+          <form id="login-form" class="group" autocomplete="off">
+            <div class="stack">
+              <label for="admin-user">Felhasználónév</label>
+              <input id="admin-user" type="text" value="admin" spellcheck="false" />
+            </div>
+            <div class="stack">
+              <label for="admin-pass">Jelszó</label>
+              <input id="admin-pass" type="password" />
+            </div>
+            <div class="test-row">
+              <button id="login" class="btn primary" type="submit">Bejelentkezés</button>
+              <span id="login-result" class="result"></span>
+            </div>
+          </form>
+
+          <div id="admin-panel" hidden>
+            <div class="group">
+              <div class="row">
+                <div class="row-text">
+                  <label>Közös kulcs állapota</label>
+                  <span id="admin-status" class="status-line">…</span>
+                </div>
+                <button id="admin-refresh" class="btn ghost" type="button">Frissítés</button>
+              </div>
+              <div class="stack">
+                <label for="shared-key">Új közös kulcs</label>
+                <div class="key-row">
+                  <input id="shared-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" />
+                  <button id="set-shared" class="btn primary" type="button">Közös kulcs mentése</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="group danger-zone">
+              <div class="row">
+                <div class="row-text">
+                  <label>Vészkapcsoló</label>
+                  <span class="help">Azonnal letiltja a közös kulcsot minden felhasználónál.</span>
+                </div>
+                <button id="delete-shared" class="btn danger" type="button">Közös kulcs törlése / kikapcsolása</button>
+              </div>
+            </div>
+
+            <div class="test-row">
+              <span id="admin-result" class="result"></span>
+              <button id="logout" class="btn ghost" type="button">Kijelentkezés</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sticky save bar (general + AI tabs) -->
+        <div id="savebar" class="savebar">
+          <span id="save-msg" class="result"></span>
+          <button id="save" class="btn primary" type="button">Mentés</button>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/src/settings/main.ts"></script>
+  </body>
+</html>

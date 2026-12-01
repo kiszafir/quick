@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>quick</title>
+  </head>
+  <body>
+    <main id="card" class="card" aria-live="polite">
+      <header class="bar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="logo" data-tauri-drag-region></span>
+          <span class="name" data-tauri-drag-region>quick</span>
+          <span id="mode" class="pill" data-tauri-drag-region></span>
+        </div>
+        <div class="actions">
+          <button id="copy" class="icon-btn" title="Válasz másolása" aria-label="Válasz másolása" disabled>
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <rect x="9" y="9" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+              <path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button id="close" class="icon-btn" title="Bezárás (Esc)" aria-label="Bezárás">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="question" class="question" hidden></div>
+
+      <section id="scroll" class="scroll">
+        <div id="loading" class="loading">
+          <div class="spinner"></div>
+          <span id="loading-text">Kijelölés beolvasása…</span>
+        </div>
+        <article id="answer" class="md answer"></article>
+        <div id="error" class="error" hidden>
+          <div class="error-icon">!</div>
+          <div>
+            <p id="error-text"></p>
+            <button id="error-settings" class="link-btn" hidden>Beállítások megnyitása →</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="foot">
+        <span id="status" class="status"></span>
+        <span class="hint"><kbd>Esc</kbd> bezárás</span>
+        <div id="dismiss-bar" class="dismiss-bar"></div>
+      </footer>
+    </main>
+    <script type="module" src="/src/overlay/main.ts"></script>
+  </body>
+</html>
