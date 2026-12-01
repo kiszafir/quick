@@ -43,7 +43,23 @@ export interface OverlayConfig {
 }
 
 export interface AdminStatus {
-  sharedKeySet: boolean;
+  hasSharedKey: boolean;
+}
+
+/** Payload of the `overlay:start` event. */
+export interface StartPayload {
+  truncated: { originalChars: number; sentChars: number } | null;
+}
+
+/** Result of "Test connection" (a real streaming request). */
+export interface TestReport {
+  ok: boolean;
+  mode: "own" | "shared";
+  url: string;
+  model: string;
+  millis: number;
+  /** The model's reply on success, the real error on failure. */
+  message: string;
 }
 
 export type ErrorKind =
@@ -80,12 +96,16 @@ export const api = {
   setApiKey: (provider: Provider, key: string) => invoke<void>("set_api_key", { provider, key }),
   clearApiKey: (provider: Provider) => invoke<void>("clear_api_key", { provider }),
   getMode: () => invoke<Mode>("get_mode"),
-  testConnection: () => invoke<string>("test_connection"),
+  testConnection: () => invoke<TestReport>("test_connection"),
+  setHotkey: (accelerator: string) => invoke<string>("set_hotkey", { accelerator }),
+  hotkeyRecording: (active: boolean) => invoke<void>("hotkey_recording", { active }),
 
   hideOverlay: () => invoke<void>("hide_overlay"),
   getOverlayConfig: () => invoke<OverlayConfig>("get_overlay_config"),
   copyToClipboard: (text: string) => invoke<void>("copy_to_clipboard", { text }),
   openSettings: () => invoke<void>("open_settings"),
+  accessibilityStatus: () => invoke<boolean>("accessibility_status"),
+  openAccessibilitySettings: () => invoke<void>("open_accessibility_settings"),
 
   adminLogin: (username: string, password: string) =>
     invoke<AdminStatus>("admin_login", { username, password }),

@@ -10,9 +10,15 @@
  *   POST   /chat           public  → streams an OpenAI-compatible SSE answer
  *                                    403 { error: "shared_disabled" } if no key
  *   POST   /admin/login    { username, password } → { token, expiresIn }
- *   GET    /admin/status   Bearer  → { sharedKeySet }
+ *   POST   /admin/logout   Bearer  → deletes the session
+ *   GET    /admin/status   Bearer  → { hasSharedKey }
  *   PUT    /admin/key      Bearer  { key } → store shared key
  *   DELETE /admin/key      Bearer  → delete shared key (KILL SWITCH)
+ *
+ * KV layout (namespace QUICK_KV)
+ *   master_api_key            the shared provider key (may be absent)
+ *   session:<sha256(token)>   admin session, expires after 30 min
+ *   rl:<scope>:<ip>:<window>  rate-limit counters, expire after 2 min
  */
 
 export interface Env {
@@ -20,63 +26,79 @@ export interface Env {
   /** Worker secret: `wrangler secret put ADMIN_PASSWORD`. */
   ADMIN_PASSWORD?: string;
   ADMIN_USERNAME?: string;
-  /** OpenAI-compatible base URL, e.g. https://api.openai.com/v1 */
+  /** OpenAI-compatible base URL (currently Gemini's). */
   PROVIDER_BASE_URL?: string;
   DEFAULT_MODEL?: string;
   /** Optional comma-separated allow-list; other models fall back to DEFAULT_MODEL. */
   ALLOWED_MODELS?: string;
-  /** Requests per minute per IP for /chat. */
+  /** /chat requests per minute per IP. */
   CHAT_RATE_LIMIT?: string;
 }
 
 const KEY_NAME = "master_api_key";
 const SESSION_TTL_SECONDS = 30 * 60; // admin sessions last 30 minutes
+const LOGIN_RATE_LIMIT = 5; // attempts per minute per IP
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_MESSAGES = 20;
 
+/** Origins the quick webviews run on (macOS/Linux, Windows, dev server). */
+const ALLOWED_ORIGINS = new Set(["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420"]);
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    const cors = corsHeaders(request);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname.replace(/\/+$/, "") || "/"}`;
 
+    let response: Response;
     try {
-      switch (route) {
-        case "GET /":
-        case "GET /status":
-          return json({ shared: (await env.QUICK_KV.get(KEY_NAME)) !== null });
-        case "POST /chat":
-          return await handleChat(request, env);
-        case "POST /admin/login":
-          return await handleLogin(request, env);
-        case "GET /admin/status":
-          return await withAdmin(request, env, async () =>
-            json({ sharedKeySet: (await env.QUICK_KV.get(KEY_NAME)) !== null }),
-          );
-        case "PUT /admin/key":
-          return await withAdmin(request, env, async () => {
-            const body = await readJson<{ key?: unknown }>(request);
-            const key = typeof body?.key === "string" ? body.key.trim() : "";
-            if (!key || key.length > 512) return json({ error: "invalid_key", message: "Missing or invalid key" }, 400);
-            await env.QUICK_KV.put(KEY_NAME, key);
-            return json({ ok: true });
-          });
-        case "DELETE /admin/key":
-          return await withAdmin(request, env, async () => {
-            await env.QUICK_KV.delete(KEY_NAME);
-            return json({ ok: true });
-          });
-        default:
-          return json({ error: "not_found" }, 404);
-      }
+      response = await handle(route, request, env);
     } catch (err) {
-      // Never leak internals (or secrets) in error responses.
-      console.error("unhandled error", err instanceof Error ? err.message : "unknown");
-      return json({ error: "internal_error" }, 500);
+      // Never leak internals, keys or message contents in errors or logs.
+      console.error("unhandled error", err instanceof Error ? err.name : "unknown");
+      response = json({ error: "internal_error" }, 500);
     }
+    for (const [k, v] of Object.entries(cors)) response.headers.set(k, v);
+    return response;
   },
 } satisfies ExportedHandler<Env>;
+
+async function handle(route: string, request: Request, env: Env): Promise<Response> {
+  switch (route) {
+    case "GET /":
+    case "GET /status":
+      return json({ shared: (await env.QUICK_KV.get(KEY_NAME)) !== null });
+    case "POST /chat":
+      return handleChat(request, env);
+    case "POST /admin/login":
+      return handleLogin(request, env);
+    case "POST /admin/logout":
+      return withAdmin(request, env, async (sessionKey) => {
+        await env.QUICK_KV.delete(sessionKey);
+        return json({ ok: true });
+      });
+    case "GET /admin/status":
+      return withAdmin(request, env, async () => json({ hasSharedKey: (await env.QUICK_KV.get(KEY_NAME)) !== null }));
+    case "PUT /admin/key":
+      return withAdmin(request, env, async () => {
+        const body = await readJson<{ key?: unknown }>(request);
+        if (body === TOO_LARGE) return json({ error: "payload_too_large" }, 413);
+        const key = typeof body?.key === "string" ? body.key.trim() : "";
+        if (!key || key.length > 512) return json({ error: "invalid_key", message: "Missing or invalid key" }, 400);
+        await env.QUICK_KV.put(KEY_NAME, key);
+        return json({ ok: true });
+      });
+    case "DELETE /admin/key":
+      return withAdmin(request, env, async () => {
+        await env.QUICK_KV.delete(KEY_NAME);
+        return json({ ok: true });
+      });
+    default:
+      return json({ error: "not_found" }, 404);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // /chat
@@ -84,7 +106,7 @@ export default {
 
 async function handleChat(request: Request, env: Env): Promise<Response> {
   const limit = Number(env.CHAT_RATE_LIMIT ?? "20") || 20;
-  if (!rateLimit(`chat:${clientIp(request)}`, limit, 60_000)) {
+  if (!(await rateLimit(env, "chat", clientIp(request), limit))) {
     return json({ error: "rate_limited" }, 429, { "Retry-After": "60" });
   }
 
@@ -92,10 +114,11 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
   if (!sharedKey) return json({ error: "shared_disabled" }, 403);
 
   const body = await readJson<{ messages?: unknown; model?: unknown }>(request);
+  if (body === TOO_LARGE) return json({ error: "payload_too_large" }, 413);
   const messages = sanitizeMessages(body?.messages);
   if (!messages) return json({ error: "invalid_request", message: "messages must be a non-empty array" }, 400);
 
-  const defaultModel = env.DEFAULT_MODEL || "gemini-2.5-flash";
+  const defaultModel = env.DEFAULT_MODEL || "gemini-3.8-flash";
   const allowed = (env.ALLOWED_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
   let model = typeof body?.model === "string" && body.model.trim() ? body.model.trim() : defaultModel;
   if (allowed.length > 0 && !allowed.includes(model)) model = defaultModel;
@@ -117,14 +140,15 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
   }
 
   if (!upstream.ok || !upstream.body) {
-    // Pass the provider's status through but not its raw body (it may echo
-    // request details). 401 from the provider means the SHARED key is bad,
-    // which is a server problem from the client's point of view.
+    // Pass rate limits through; everything else (incl. a bad SHARED key)
+    // is a server-side problem from the client's point of view. The raw
+    // provider body is not forwarded since it may echo request details.
     const status = upstream.status === 429 ? 429 : 502;
     let message = `Provider error ${upstream.status}`;
     try {
-      const err = (await upstream.json()) as { error?: { message?: string } };
-      if (err?.error?.message && upstream.status !== 401) message = err.error.message.slice(0, 200);
+      const raw = (await upstream.json()) as unknown;
+      const err = (Array.isArray(raw) ? raw[0] : raw) as { error?: { message?: string } };
+      if (err?.error?.message && upstream.status !== 401 && upstream.status !== 403) message = err.error.message.slice(0, 200);
     } catch {
       /* ignore */
     }
@@ -135,7 +159,6 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
   return new Response(upstream.body, {
     status: 200,
     headers: {
-      ...CORS,
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
@@ -159,104 +182,63 @@ function sanitizeMessages(input: unknown): ChatMessage[] | null {
 }
 
 // ---------------------------------------------------------------------------
-// Admin auth: stateless HMAC-signed session tokens.
-// Token = base64url(payload) "." base64url(HMAC-SHA256(payload)), where the
-// HMAC key is derived from ADMIN_PASSWORD — changing the password instantly
-// invalidates every session.
+// Admin auth: random session tokens stored in KV with a 30-minute TTL.
+// Only the SHA-256 of the token is used as the KV key, so a KV listing never
+// reveals usable tokens.
 // ---------------------------------------------------------------------------
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
-  if (!rateLimit(`login:${clientIp(request)}`, 5, 60_000)) {
+  if (!(await rateLimit(env, "login", clientIp(request), LOGIN_RATE_LIMIT))) {
     return json({ error: "rate_limited" }, 429, { "Retry-After": "60" });
   }
   if (!env.ADMIN_PASSWORD) {
     return json({ error: "misconfigured", message: "ADMIN_PASSWORD secret is not set" }, 503);
   }
   const body = await readJson<{ username?: unknown; password?: unknown }>(request);
-  const username = typeof body?.username === "string" ? body.username : "";
-  const password = typeof body?.password === "string" ? body.password : "";
+  const username = typeof body === "object" && body && typeof body.username === "string" ? body.username : "";
+  const password = typeof body === "object" && body && typeof body.password === "string" ? body.password : "";
   const expectedUser = env.ADMIN_USERNAME || "admin";
 
-  // Compare HMAC digests so the comparison time doesn't reveal the password.
-  const [a, b, c, d] = await Promise.all([
-    hmac(env, `cmp:${username}`),
-    hmac(env, `cmp:${expectedUser}`),
-    hmac(env, `cmp:${password}`),
-    hmac(env, `cmp:${env.ADMIN_PASSWORD}`),
-  ]);
-  const ok = timingSafeEqual(a, b) & timingSafeEqual(c, d);
-  if (!ok) return json({ error: "invalid_credentials" }, 401);
+  // Compare digests so the comparison time doesn't reveal the password.
+  const [a, b, c, d] = await Promise.all([sha256(username), sha256(expectedUser), sha256(password), sha256(env.ADMIN_PASSWORD)]);
+  if (!(timingSafeEqual(a, b) & timingSafeEqual(c, d))) return json({ error: "invalid_credentials" }, 401);
 
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ sub: expectedUser, exp: nowSeconds() + SESSION_TTL_SECONDS })));
-  const sig = b64url(await hmac(env, `session:${payload}`));
-  return json({ token: `${payload}.${sig}`, expiresIn: SESSION_TTL_SECONDS });
+  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = toHex(tokenBytes);
+  await env.QUICK_KV.put(await sessionKey(token), JSON.stringify({ sub: expectedUser, createdAt: Date.now() }), {
+    expirationTtl: SESSION_TTL_SECONDS,
+  });
+  return json({ token, expiresIn: SESSION_TTL_SECONDS });
 }
 
-async function withAdmin(request: Request, env: Env, handler: () => Promise<Response>): Promise<Response> {
-  if (!env.ADMIN_PASSWORD) return json({ error: "misconfigured" }, 503);
-  const token = (request.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
-  const [payload, sig] = token.split(".");
-  if (!payload || !sig) return json({ error: "unauthorized" }, 401);
-
-  const expected = await hmac(env, `session:${payload}`);
-  let given: Uint8Array;
-  try {
-    given = fromB64url(sig);
-  } catch {
-    return json({ error: "unauthorized" }, 401);
-  }
-  if (!timingSafeEqual(expected, given)) return json({ error: "unauthorized" }, 401);
-
-  try {
-    const { exp } = JSON.parse(new TextDecoder().decode(fromB64url(payload))) as { exp: number };
-    if (typeof exp !== "number" || exp < nowSeconds()) return json({ error: "unauthorized" }, 401);
-  } catch {
-    return json({ error: "unauthorized" }, 401);
-  }
-  return handler();
+/** Runs `handler` only for a valid, unexpired session token. */
+async function withAdmin(request: Request, env: Env, handler: (sessionKey: string) => Promise<Response>): Promise<Response> {
+  const token = (request.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!/^[0-9a-f]{64}$/.test(token)) return json({ error: "unauthorized" }, 401);
+  const key = await sessionKey(token);
+  if ((await env.QUICK_KV.get(key)) === null) return json({ error: "unauthorized" }, 401);
+  return handler(key);
 }
 
-const keyCache = new Map<string, Promise<CryptoKey>>();
-
-async function hmac(env: Env, message: string): Promise<Uint8Array> {
-  const secret = `quick-proxy:${env.ADMIN_PASSWORD}`;
-  let key = keyCache.get(secret);
-  if (!key) {
-    key = crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    keyCache.clear();
-    keyCache.set(secret, key);
-  }
-  const sig = await crypto.subtle.sign("HMAC", await key, new TextEncoder().encode(message));
-  return new Uint8Array(sig);
-}
-
-function timingSafeEqual(a: Uint8Array, b: Uint8Array): 0 | 1 {
-  if (a.length !== b.length) return 0;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0 ? 1 : 0;
+async function sessionKey(token: string): Promise<string> {
+  return `session:${toHex(await sha256(token))}`;
 }
 
 // ---------------------------------------------------------------------------
-// Basic per-IP rate limiting (fixed window, per Worker isolate).
-// Good enough to stop casual abuse; for strict global limits add Cloudflare's
-// Rate Limiting rules or the `ratelimits` binding (see README).
+// Per-IP rate limiting counted in KV: one counter per IP per 60-second
+// window. KV is eventually consistent and has no atomic increment, so this
+// is approximate — fine for stopping abuse of the shared key. Note each
+// counted request is one KV write (free plan: 1,000 writes/day).
 // ---------------------------------------------------------------------------
 
-const buckets = new Map<string, { count: number; resetAt: number }>();
-
-function rateLimit(key: string, limit: number, windowMs: number): boolean {
-  const now = Date.now();
-  if (buckets.size > 10_000) {
-    for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
-  }
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  bucket.count++;
-  return bucket.count <= limit;
+async function rateLimit(env: Env, scope: string, ip: string, limit: number): Promise<boolean> {
+  const windowId = Math.floor(Date.now() / 60_000);
+  const key = `rl:${scope}:${ip}:${windowId}`;
+  const count = Number((await env.QUICK_KV.get(key)) ?? "0") || 0;
+  if (count >= limit) return false;
+  // KV's minimum TTL is 60s; 120s comfortably outlives the window.
+  await env.QUICK_KV.put(key, String(count + 1), { expirationTtl: 120 });
+  return true;
 }
 
 function clientIp(request: Request): string {
@@ -267,42 +249,54 @@ function clientIp(request: Request): string {
 // Utilities
 // ---------------------------------------------------------------------------
 
-const CORS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
+/**
+ * CORS only for the quick app's own webview origins. (The desktop app calls
+ * the Worker from Rust, which sends no Origin, so this mainly keeps random
+ * websites from using the shared key through visitors' browsers.)
+ */
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("Origin");
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    Vary: "Origin",
+  };
+}
 
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", ...extra },
+    headers: { "Content-Type": "application/json; charset=utf-8", ...extra },
   });
 }
 
-async function readJson<T>(request: Request): Promise<T | null> {
+const TOO_LARGE = Symbol("too_large");
+
+async function readJson<T>(request: Request): Promise<T | null | typeof TOO_LARGE> {
   const length = Number(request.headers.get("Content-Length") ?? "0");
-  if (length > MAX_BODY_BYTES) return null;
+  if (length > MAX_BODY_BYTES) return TOO_LARGE;
   try {
     const text = await request.text();
-    if (text.length > MAX_BODY_BYTES) return null;
+    if (text.length > MAX_BODY_BYTES) return TOO_LARGE;
     return JSON.parse(text) as T;
   } catch {
     return null;
   }
 }
 
-function nowSeconds(): number {
-  return Math.floor(Date.now() / 1000);
+async function sha256(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
-function b64url(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): 0 | 1 {
+  if (a.length !== b.length) return 0;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0 ? 1 : 0;
 }
 
-function fromB64url(s: string): Uint8Array {
-  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }

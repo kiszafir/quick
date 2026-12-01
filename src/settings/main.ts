@@ -3,7 +3,7 @@
 import "./settings.css";
 import { listen } from "@tauri-apps/api/event";
 import { api, MODE_LABELS, toAppError, type Corner, type Mode, type Provider, type ProviderInfo, type Settings } from "../shared/api";
-import { acceleratorFromEvent, displayAccelerator } from "./hotkey";
+import { displayAccelerator, normalizeTyped, recordFromEvent } from "./hotkey";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -27,6 +27,10 @@ const el = {
   clearKey: $<HTMLButtonElement>("clear-key"),
   keyState: $("key-state"),
   baseUrl: $<HTMLInputElement>("base-url"),
+  baseUrlRow: $("base-url-row"),
+  axBanner: $("ax-banner"),
+  axOpen: $<HTMLButtonElement>("ax-open"),
+  axRecheck: $<HTMLButtonElement>("ax-recheck"),
   model: $<HTMLInputElement>("model"),
   systemPrompt: $<HTMLTextAreaElement>("system-prompt"),
   test: $<HTMLButtonElement>("test"),
@@ -74,7 +78,7 @@ const PROVIDER_TEXT: Record<Provider, { help: string; keyLabel: string; placehol
 
 const providerInfo = (p: Provider) => providers.find((x) => x.id === p)!;
 const hasKey = () => providerInfo(draft.provider)?.hasApiKey ?? false;
-const sameUrl = (a: string, b: string) => a.trim().replace(/\/+$/, "") === b.trim().replace(/\/+$/, "");
+
 
 // ---- Helpers ------------------------------------------------------------------
 
@@ -135,7 +139,10 @@ function render() {
   const text = PROVIDER_TEXT[draft.provider];
   el.providerHelp.textContent = text.help;
   el.apiKeyLabel.textContent = text.keyLabel;
-  el.baseUrl.placeholder = providerInfo(draft.provider).defaultBaseUrl;
+  // Base URL only applies to the OpenAI-compatible provider; Anthropic
+  // always uses its own API host.
+  el.baseUrlRow.hidden = draft.provider === "anthropic";
+  el.baseUrl.placeholder = providerInfo("openai-compatible").defaultBaseUrl;
   el.model.placeholder = providerInfo(draft.provider).defaultModel;
   el.baseUrl.value = draft.baseUrl;
   el.model.value = draft.model;
@@ -153,16 +160,13 @@ el.corner.addEventListener("click", (e) => {
   draft.corner = btn.dataset.value as Corner;
   render();
 });
-// Switching provider swaps base URL / model to that provider's defaults,
-// unless the user had typed custom values.
+// Switching provider swaps the model to that provider's default, unless
+// the user had typed a custom one. The (OpenAI-compatible) base URL is kept.
 el.provider.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest("button");
   if (!btn || btn.dataset.value === draft.provider) return;
   const prev = providerInfo(draft.provider);
   const next = providerInfo(btn.dataset.value as Provider);
-  if (!draft.baseUrl.trim() || sameUrl(draft.baseUrl, prev.defaultBaseUrl)) {
-    draft.baseUrl = next.defaultBaseUrl.replace(/\/+$/, "");
-  }
   if (!draft.model.trim() || draft.model.trim() === prev.defaultModel) draft.model = next.defaultModel;
   draft.provider = next.id;
   el.apiKey.value = "";
@@ -199,40 +203,99 @@ el.systemPrompt.addEventListener("input", () => {
 });
 
 // ---- Hotkey recorder --------------------------------------------------------------
+//
+// WebKit doesn't give a clicked <button> keyboard focus, so keys are read
+// at the window level while recording. The current global hotkey is
+// suspended meanwhile, otherwise the OS would swallow that combination
+// (and run a capture) before the page ever saw it.
 
 let recording = false;
+const hotkeyMsg = $("hotkey-msg");
 
-el.hotkey.addEventListener("click", () => {
-  recording = !recording;
-  el.hotkey.classList.toggle("recording", recording);
-  el.hotkey.textContent = recording ? "Nyomd le a kombinációt…" : displayAccelerator(draft.hotkey, isMac);
-});
-el.hotkey.addEventListener("blur", () => {
+function startRecording() {
+  if (recording) return;
+  recording = true;
+  el.hotkey.classList.add("recording");
+  el.hotkey.textContent = "Nyomd le a kombinációt…";
+  setResult(hotkeyMsg, "");
+  api.hotkeyRecording(true).catch(() => {});
+  window.addEventListener("keydown", onRecordKey, true);
+}
+
+function stopRecording() {
   if (!recording) return;
   recording = false;
   el.hotkey.classList.remove("recording");
+  window.removeEventListener("keydown", onRecordKey, true);
+  api.hotkeyRecording(false).catch(() => {});
   render();
-});
-el.hotkey.addEventListener("keydown", (e) => {
-  if (!recording) return;
+}
+
+async function onRecordKey(e: KeyboardEvent) {
   e.preventDefault();
   e.stopPropagation();
   if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-    recording = false;
-    el.hotkey.classList.remove("recording");
+    stopRecording();
+    return;
+  }
+  const r = recordFromEvent(e, isMac);
+  if (r.kind === "pending") {
+    // Only modifiers so far: show them live.
+    const mods = [e.ctrlKey && (isMac ? "⌃" : "Ctrl"), e.altKey && (isMac ? "⌥" : "Alt"), e.shiftKey && (isMac ? "⇧" : "Shift"), e.metaKey && (isMac ? "⌘" : "Win")].filter(Boolean);
+    el.hotkey.textContent = mods.length ? `${mods.join(isMac ? " " : " + ")} …` : "Nyomd le a kombinációt…";
+    return;
+  }
+  if (r.kind === "error") {
+    // Keep recording so another combination can be tried right away.
+    setResult(hotkeyMsg, r.message, "err");
+    el.hotkey.textContent = "Nyomd le a kombinációt…";
+    return;
+  }
+  window.removeEventListener("keydown", onRecordKey, true);
+  el.hotkey.textContent = displayAccelerator(r.accelerator, isMac);
+  await applyHotkey(r.accelerator);
+  stopRecording();
+}
+
+/** Validate (incl. system conflicts), register and save in Rust. The old
+ *  hotkey stays active if this fails. */
+async function applyHotkey(accelerator: string): Promise<boolean> {
+  setResult(hotkeyMsg, "Ellenőrzés…");
+  try {
+    const saved = await api.setHotkey(accelerator);
+    current.hotkey = saved;
+    draft.hotkey = saved;
+    setResult(hotkeyMsg, `Mentve — az új gyorsbillentyű aktív: ${displayAccelerator(saved, isMac)}`, "ok");
     render();
-    return;
+    return true;
+  } catch (err) {
+    setResult(hotkeyMsg, toAppError(err).message, "err");
+    return false;
   }
-  const acc = acceleratorFromEvent(e, isMac);
-  if (acc === null) return; // only modifiers so far
-  if (acc === "invalid") {
-    el.hotkey.textContent = isMac ? "Használj ⌘, ⌃ vagy ⌥ módosítót" : "Használj Ctrl vagy Alt módosítót";
-    return;
+}
+
+// Typed fallback for combinations macOS intercepts before quick sees them
+// (e.g. ⌘Space while Spotlight still owns it).
+const hotkeyText = $<HTMLInputElement>("hotkey-text");
+const hotkeyApply = $<HTMLButtonElement>("hotkey-apply");
+async function applyTyped() {
+  const typed = normalizeTyped(hotkeyText.value);
+  if (!typed) return;
+  if (await applyHotkey(typed)) hotkeyText.value = "";
+}
+hotkeyApply.addEventListener("click", () => busy(hotkeyApply, applyTyped));
+hotkeyText.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    busy(hotkeyApply, applyTyped);
   }
-  draft.hotkey = acc;
-  recording = false;
-  el.hotkey.classList.remove("recording");
-  render();
+});
+
+el.hotkey.addEventListener("click", () => (recording ? stopRecording() : startRecording()));
+// Leaving the window (or clicking elsewhere) cancels recording.
+window.addEventListener("blur", stopRecording);
+document.addEventListener("mousedown", (e) => {
+  if (recording && e.target !== el.hotkey) stopRecording();
 });
 
 // ---- Save -----------------------------------------------------------------------------
@@ -303,9 +366,19 @@ el.test.addEventListener("click", () =>
         return;
       }
     }
-    setResult(el.testResult, "Tesztelés…");
+    setResult(el.testResult, "Tesztelés… (valódi kérés a modellnek)");
     try {
-      setResult(el.testResult, await api.testConnection(), "ok");
+      const r = await api.testConnection();
+      el.testResult.className = `result ${r.ok ? "ok" : "err"}`;
+      el.testResult.replaceChildren();
+      const head = document.createElement("div");
+      head.textContent = r.ok ? `✓ Működik (${r.millis} ms) — válasz: „${r.message}”` : `✗ ${r.message}`;
+      const detail = document.createElement("div");
+      detail.className = "detail";
+      detail.textContent = [r.url && `POST ${r.url}`, `modell: ${r.model}`, r.mode === "own" ? "saját kulcs" : "közös kulcs"]
+        .filter(Boolean)
+        .join(" · ");
+      el.testResult.append(head, detail);
     } catch (e) {
       setResult(el.testResult, toAppError(e).message, "err");
     }
@@ -331,9 +404,9 @@ async function refreshMode() {
 
 // ---- Admin --------------------------------------------------------------------------------
 
-function showAdminStatus(sharedKeySet: boolean) {
-  el.adminStatus.textContent = sharedKeySet ? "● Közös kulcs beállítva (aktív)" : "○ Nincs közös kulcs (kikapcsolva)";
-  el.adminStatus.className = `status-line ${sharedKeySet ? "on" : "off"}`;
+function showAdminStatus(hasSharedKey: boolean) {
+  el.adminStatus.textContent = hasSharedKey ? "● Közös kulcs beállítva (aktív)" : "○ Nincs közös kulcs (kikapcsolva)";
+  el.adminStatus.className = `status-line ${hasSharedKey ? "on" : "off"}`;
 }
 
 function setAdminLoggedIn(loggedIn: boolean) {
@@ -356,7 +429,7 @@ async function refreshAdmin() {
   setAdminLoggedIn(loggedIn);
   if (!loggedIn) return;
   try {
-    showAdminStatus((await api.adminStatus()).sharedKeySet);
+    showAdminStatus((await api.adminStatus()).hasSharedKey);
   } catch (e) {
     handleAdminError(e);
   }
@@ -371,7 +444,7 @@ el.loginForm.addEventListener("submit", (e) => {
       el.adminPass.value = "";
       setResult(el.loginResult, "");
       setAdminLoggedIn(true);
-      showAdminStatus(status.sharedKeySet);
+      showAdminStatus(status.hasSharedKey);
       setResult(el.adminResult, "");
     } catch (err) {
       setResult(el.loginResult, toAppError(err).message, "err");
@@ -386,7 +459,7 @@ el.setShared.addEventListener("click", () =>
     try {
       const status = await api.adminSetKey(el.sharedKey.value);
       el.sharedKey.value = "";
-      showAdminStatus(status.sharedKeySet);
+      showAdminStatus(status.hasSharedKey);
       setResult(el.adminResult, "Közös kulcs elmentve a szerveren.", "ok");
       refreshMode();
     } catch (e) {
@@ -400,7 +473,7 @@ el.deleteShared.addEventListener("click", () =>
     if (!confirm("Biztosan törlöd a közös kulcsot? Minden felhasználónál azonnal kikapcsol a közös hozzáférés.")) return;
     try {
       const status = await api.adminDeleteKey();
-      showAdminStatus(status.sharedKeySet);
+      showAdminStatus(status.hasSharedKey);
       setResult(el.adminResult, "Közös kulcs törölve — a közös hozzáférés kikapcsolva.", "ok");
       refreshMode();
     } catch (e) {
@@ -415,6 +488,20 @@ el.logout.addEventListener("click", async () => {
   setResult(el.adminResult, "");
 });
 
+// ---- Accessibility permission (macOS) ------------------------------------------
+
+async function refreshAccessibility() {
+  const granted = await api.accessibilityStatus().catch(() => true);
+  el.axBanner.hidden = granted;
+}
+
+el.axOpen.addEventListener("click", () =>
+  busy(el.axOpen, async () => {
+    await api.openAccessibilitySettings().catch((e) => setResult(el.saveMsg, toAppError(e).message, "err"));
+  }),
+);
+el.axRecheck.addEventListener("click", () => busy(el.axRecheck, refreshAccessibility));
+
 // ---- Init -------------------------------------------------------------------------------------
 
 async function init() {
@@ -425,9 +512,14 @@ async function init() {
   draft = structuredClone(current);
   render();
   refreshMode();
+  refreshAccessibility();
   await listen("mode:changed", refreshMode);
-  // Refresh the badge whenever the window is brought back.
-  window.addEventListener("focus", refreshMode);
+  // Refresh the badge and permission state whenever the window comes back
+  // (e.g. after granting access in System Settings).
+  window.addEventListener("focus", () => {
+    refreshMode();
+    refreshAccessibility();
+  });
 }
 
 init().catch((e) => setResult(el.saveMsg, toAppError(e).message, "err"));

@@ -3,10 +3,14 @@
 Select text anywhere, press a hotkey, and an AI answer streams into a small overlay in the corner of your screen.
 
 - **Hotkey:** `⌘ ⇧ Space` (macOS) / `Ctrl + Shift + Space` (Windows). You can change it in settings.
-- **Overlay:** frameless, always on top, rounded corners and a shadow. It fades in and out, renders markdown, can be dragged and remembers where you put it, closes with `Esc` or ×, has a copy button and can close itself automatically.
+- **Overlay:** a small popup (340 px wide) that sizes itself to the answer, from one line up to 420 px tall, then scrolls. It shows only the answer (markdown), a tiny copy button and ×. It fades in and out, can be dragged by its edge and remembers where you put it, and can close itself automatically.
+  - It never takes keyboard focus, so the app you're working in stays active.
+  - While it's visible, `Esc` is caught globally and only closes it.
+  - Mode and provider status are shown in Settings only.
+- **Long selections:** anything over 12,000 characters is cut to the first 12,000. The model is told it was cut, and the overlay shows a warning.
 - **Two providers** for your own key, picked in Settings → *AI és kulcs*:
-  - **OpenAI-compatible** (current default, preset to **Gemini**: base URL `https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-2.5-flash`). It uses `Authorization: Bearer` and SSE streaming, and works with OpenAI and others too.
-  - **Anthropic native** (Messages API, `x-api-key`, default model `claude-opus-5-5`). It sends `effort: "low"` for fast answers and turns on server-side refusal fallbacks.
+  - **OpenAI-compatible** (current default, preset to **Gemini**: base URL `https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-3.8-flash`). It uses `Authorization: Bearer` and SSE streaming, and works with OpenAI and others too. The base URL field appears only in this mode.
+  - **Anthropic native** (Messages API at `https://api.anthropic.com/v1/messages`, `x-api-key`, `anthropic-version: 2026-10-21`, default model `claude-opus-5-5`). It sends `effort: "low"` for fast answers and turns on server-side refusal fallbacks.
   - Each provider has its own keychain entry, so switching providers keeps both keys.
   - To make Anthropic the default again, move `#[default]` to `Anthropic` in `src-tauri/src/settings.rs` (enum `Provider`). Existing installs keep whatever they saved; switch them in settings.
 - **Two key modes:**
@@ -35,11 +39,12 @@ quick/
 │     ├─ lib.rs        # app wiring: plugins, tray, windows, commands
 │     ├─ workflow.rs   # hotkey → capture → resolve key → stream into overlay
 │     ├─ capture.rs    # selection capture: copy → read → restore clipboard
+│     ├─ permissions.rs # macOS Accessibility check + system prompt
 │     ├─ hotkey.rs     # global shortcut registration
-│     ├─ ai.rs         # OpenAI-compatible streaming client + SSE parser
+│     ├─ ai.rs         # streaming client: OpenAI-compatible + Anthropic native
 │     ├─ backend.rs    # quick-proxy client (status + admin API)
-│     ├─ secrets.rs    # user API key in the OS keychain (keyring crate)
-│     ├─ settings.rs   # non-secret settings (JSON) + BACKEND_URL
+│     ├─ secrets.rs    # user API keys in the OS keychain (keyring crate)
+│     ├─ settings.rs   # non-secret settings (tauri-plugin-store) + BACKEND_URL
 │     ├─ overlay.rs    # overlay placement, drag memory, events
 │     ├─ tray.rs       # tray icon + menu
 │     ├─ commands.rs   # Tauri commands used by the UI
@@ -47,14 +52,15 @@ quick/
 │     └─ error.rs      # friendly, typed errors
 ├─ server/                         # Cloudflare Worker "quick-proxy"
 │  ├─ src/index.ts
-│  └─ wrangler.toml
+│  ├─ wrangler.toml
+│  └─ README.md                    # Worker deploy steps, API, KV layout
 ├─ scripts/gen_icons.py            # regenerates the app + tray icons
 └─ .github/workflows/release.yml   # macOS + Windows installers on tag push
 ```
 
 ### How the request is routed
 
-1. If you have saved your own API key for the selected provider, the request goes to `{baseUrl}/chat/completions` (OpenAI-compatible) or `{baseUrl}/v1/messages` (Anthropic) with your key. The backend is not contacted at all.
+1. If you have saved your own API key for the selected provider, the request goes to `{baseUrl}/chat/completions` (OpenAI-compatible) or `https://api.anthropic.com/v1/messages` (Anthropic) with your key. The backend is not contacted at all.
 2. Otherwise the request goes to `{BACKEND_URL}/chat` and the Worker adds the shared key from KV. The Worker speaks OpenAI-compatible only (default: Gemini). When Anthropic is selected but there's no own key, the model name isn't forwarded and the Worker uses its `DEFAULT_MODEL`.
    If the admin has deleted that key, the Worker returns `403 {"error":"shared_disabled"}` and the overlay shows:
    *"A közös hozzáférés ki van kapcsolva — adj meg saját API-kulcsot a beállításokban."*
@@ -63,7 +69,8 @@ quick/
 
 - Your own API key is kept only in macOS Keychain / Windows Credential Manager. quick never writes it to disk, never logs it, and never sends it back to the UI.
 - The shared key and the admin password exist only on the Worker. The desktop app contains just the Worker's public URL.
-- The admin session token lives only in the app's memory. It expires after 30 minutes and becomes invalid immediately if the admin password changes.
+- Non-secret settings are saved with `tauri-plugin-store` (`settings.json` in the app data folder). API keys are never written there.
+- The admin session token lives only in the app's memory. On the Worker it's stored in KV, as a hash, with a 30-minute lifetime. Logging out deletes it.
 
 ---
 
@@ -86,8 +93,12 @@ npm run tauri dev
 
 The settings window opens on the first run. After that, quick starts hidden in the menu bar / tray.
 
-**macOS permission:** to copy the selection, quick sends a synthetic `⌘C` keystroke, and macOS only allows that for apps with the Accessibility permission. On the first hotkey press, grant it under
-**System Settings → Privacy & Security → Accessibility**. In dev mode the entry is your terminal app (or `quick`). Restart quick after granting it.
+**macOS permission:** to copy the selection, quick sends a synthetic `⌘C` keystroke, and macOS only allows that for apps with the Accessibility permission. quick checks for it:
+
+- If it's missing, the **General** tab shows a banner, and pressing the hotkey shows a message in the overlay.
+- Both have a button that brings up the system prompt and opens **System Settings → Privacy & Security → Accessibility**.
+- Turn quick on there. In dev mode (`npm run tauri dev`) the entry is your **terminal app** instead.
+- The banner rechecks whenever the settings window regains focus. If capture still fails afterwards, restart quick.
 
 ### Point the app at your backend
 
@@ -124,66 +135,29 @@ npm run icons
 
 ---
 
-## Backend: deploy the `quick-proxy` Worker
+## Backend: the `quick-proxy` Worker
 
-Run these from `server/`. You need a (free) Cloudflare account.
+The full deploy steps, API reference, KV layout and hardening notes are in **[server/README.md](server/README.md)**. In short:
 
 ```bash
-cd server && npm install
+cd server && npm install && npx wrangler login
 ```
 
 ```bash
-npx wrangler login
+npx wrangler kv namespace create QUICK_KV
 ```
 
-1. **Create the KV namespace** and paste the printed `id` into `wrangler.toml` (replace `REPLACE_WITH_YOUR_KV_NAMESPACE_ID`):
-
-   ```bash
-   npx wrangler kv namespace create QUICK_KV
-   ```
-
-2. **Set the admin password as a Worker secret.** It is never stored in the repo or the client. The username is `admin`. When prompted, enter `gyoradminapp` (or something stronger):
-
-   ```bash
-   npx wrangler secret put ADMIN_PASSWORD
-   ```
-
-3. **Optional:** edit `[vars]` in `wrangler.toml` to set `PROVIDER_BASE_URL` (default: Gemini's OpenAI-compatible endpoint, so the shared key must be a Gemini key), `DEFAULT_MODEL` (default `gemini-2.5-flash`), `ALLOWED_MODELS` (restricts which models the shared key may use) and `CHAT_RATE_LIMIT` (requests per minute per IP).
-
-4. **Deploy:**
-
-   ```bash
-   npx wrangler deploy
-   ```
-
-   Wrangler prints the URL, for example `https://quick-proxy.<you>.workers.dev`. Put it into the app as described above.
-
-5. **Set the shared key.** Open quick → **Admin** tab, log in as `admin` with your password, paste the key and click *Közös kulcs mentése*. To shut off shared access for everyone immediately, click **Közös kulcs törlése / kikapcsolása**.
-
-### Worker API
-
-| Method & path | Auth | Description |
-|---|---|---|
-| `GET /status` | — | `{ shared: boolean }` (used for the mode badge) |
-| `POST /chat` | — | `{ messages, model }` → SSE stream; `403 {error:"shared_disabled"}` if no key; `429` when rate-limited |
-| `POST /admin/login` | — | `{ username, password }` → `{ token, expiresIn }` (5 attempts/min/IP) |
-| `GET /admin/status` | Bearer | `{ sharedKeySet }` |
-| `PUT /admin/key` | Bearer | `{ key }` → stores `master_api_key` in KV |
-| `DELETE /admin/key` | Bearer | deletes `master_api_key` (kill switch) |
-
-### Run the Worker locally
+Paste the printed id into `server/wrangler.toml`, then:
 
 ```bash
-cp .dev.vars.example .dev.vars
+npx wrangler secret put ADMIN_PASSWORD
 ```
 
 ```bash
-npm run dev
+npx wrangler deploy
 ```
 
-Local KV is simulated by wrangler. To build the app against the local Worker, use `QUICK_BACKEND_URL=http://localhost:8787 npm run tauri dev`.
-
-Rate limiting is basic: a fixed window per Worker isolate. For strict global limits, also add a Cloudflare WAF rate-limiting rule for `/chat`.
+Then put the printed Worker URL into the app (see *Point the app at your backend* above). In quick, open **Settings → Admin**, log in as `admin` and save the shared key. The Worker currently forwards to **Gemini** (OpenAI-compatible), so the shared key must be a Gemini API key. **Közös kulcs törlése / kikapcsolása** is the kill switch.
 
 ---
 
@@ -224,11 +198,44 @@ Opening the unsigned builds:
 
 ---
 
+## Debugging requests (terminal log)
+
+Every request is logged to the terminal running `npm run tauri dev`, prefixed with `[quick]`. **API keys and selected text are never logged.** A successful request looks like this:
+
+```
+[quick] hotkey pressed → capturing selection
+[quick] selection captured: 214 chars
+[quick] settings in use → provider: OpenAI-compatible | base URL: https://generativelanguage.googleapis.com/v1beta/openai | model: gemini-3.8-flash
+[quick] own OpenAI-compatible key: found in keychain (39 chars) → calling the provider directly
+[quick] → POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions | OpenAI-compatible, Authorization: Bearer <own key> | model: gemini-3.8-flash | messages: 2 | stream: true
+[quick] ← HTTP 200 | content-type: text/event-stream | 912 ms
+[quick] ✓ stream finished | 14 text chunks | 380 chars | 2310 ms
+```
+
+On failure, the log shows the HTTP status, the provider's error body (`✗ error body: …`) and the exact message shown in the overlay. These lines tell you which kind of failure it is:
+
+- `request failed before any response`: a network, DNS or TLS problem.
+- `keychain error`: macOS refused access to the saved key.
+- `the shared backend URL is still the placeholder`: no own key was found for the selected provider.
+
+**Test connection** (Settings → *AI és kulcs*) sends the same kind of streaming request through the same code. It shows the URL, the model, the time taken, and either the model's reply or the exact error. It writes the same log lines.
+
+To check the Gemini request without the app, run:
+
+```bash
+cd src-tauri && QUICK_TEST_GEMINI_KEY=<your key> cargo test live_gemini -- --ignored --nocapture
+```
+
+Without the variable, it uses a fake key and should print Gemini's own "Please pass a valid API key" error.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| "Nincs kijelölt szöveg" even though text is selected | macOS: grant the Accessibility permission (see above) and restart quick. Some apps (e.g. password fields, some terminals) block copying. |
-| Hotkey does nothing | Another app may already use that shortcut. Pick a different one in settings; quick shows an error if registration fails. |
+| "Nincs kijelölt szöveg" even though text is selected | Some apps block copying (e.g. password fields, some terminals). If the overlay instead asks for the Accessibility permission, use its button, turn quick (or your terminal, in dev mode) on, and try again. |
+| Choosing a hotkey | Any single modifier plus a key works: ⌘Space, ⌃Q, ⌥K, ⇧⌘Space, and so on. F1–F24 also work alone or with ⇧. Click the field and press the combination; it's checked, registered and saved immediately. quick reads your macOS shortcut settings and rejects combinations macOS already owns, telling you which feature owns them (e.g. ⌘Space → Spotlight, ⌃Space → input source). On macOS such a registration would "succeed" but never fire. To use one anyway, turn it off in **System Settings → Keyboard → Keyboard Shortcuts**, then type it into the *…vagy írd be* field. Everyday shortcuts like ⌘C, ⌘V, ⌘Q and ⌘Tab are always refused. |
+| Keychain prompt after every rebuild | Unsigned dev builds count as a new app after each rebuild, so macOS asks again whether quick may read its saved key. Choose *Always Allow*. If you deny it, the log shows `keychain error`. |
 | "A quick szerver jelenleg nem érhető el" | `BACKEND_URL` isn't set or the Worker isn't deployed. Saving your own API key still works. |
 | Clipboard image lost | quick restores text and images. Other formats (e.g. files copied in Finder) can't be restored. |

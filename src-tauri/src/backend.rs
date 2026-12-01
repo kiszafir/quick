@@ -41,7 +41,7 @@ pub async fn shared_status(http: &reqwest::Client, backend_url: &str) -> SharedS
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminStatus {
-    pub shared_key_set: bool,
+    pub has_shared_key: bool,
 }
 
 pub async fn admin_login(http: &reqwest::Client, backend_url: &str, username: &str, password: &str) -> AppResult<String> {
@@ -92,6 +92,11 @@ pub async fn admin_delete_key(http: &reqwest::Client, backend_url: &str, token: 
         .send()
         .await?;
     check(resp).await.map(|_| ())
+}
+
+/// Best effort: deletes the session from KV so the token stops working now.
+pub async fn admin_logout(http: &reqwest::Client, backend_url: &str, token: &str) {
+    let _ = http.post(format!("{backend_url}/admin/logout")).bearer_auth(token).send().await;
 }
 
 async fn check(resp: reqwest::Response) -> AppResult<reqwest::Response> {

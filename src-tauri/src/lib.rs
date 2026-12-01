@@ -20,8 +20,11 @@ mod commands;
 mod error;
 mod hotkey;
 mod overlay;
+mod panel;
+mod permissions;
 mod secrets;
 mod settings;
+mod shortcut_check;
 mod state;
 mod tray;
 mod workflow;
@@ -37,6 +40,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_settings(app);
         }))
+        .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(hotkey::plugin())
@@ -52,6 +56,11 @@ pub fn run() {
             app.manage(AppState::new(settings));
 
             tray::create(&handle)?;
+
+            // The overlay must never activate the app or surface Settings.
+            if let Some(overlay_window) = app.get_webview_window(overlay::LABEL) {
+                panel::make_non_activating(&overlay_window);
+            }
 
             // A broken hotkey must not prevent startup — fall back to the
             // default and let the user fix it in settings.
@@ -86,6 +95,9 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::reset_overlay_position,
+            commands::set_hotkey,
+            commands::hotkey_recording,
+            commands::resize_overlay,
             commands::set_api_key,
             commands::clear_api_key,
             commands::get_mode,
@@ -94,6 +106,8 @@ pub fn run() {
             commands::get_overlay_config,
             commands::copy_to_clipboard,
             commands::open_settings,
+            commands::accessibility_status,
+            commands::open_accessibility_settings,
             commands::admin_login,
             commands::admin_logout,
             commands::admin_is_logged_in,

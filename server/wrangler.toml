@@ -16,7 +16,7 @@ ADMIN_USERNAME = "admin"
 # OpenAI-compatible provider used with the shared key. Currently Gemini;
 # for OpenAI use "https://api.openai.com/v1" and e.g. "gpt-4o-mini".
 PROVIDER_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 # Comma-separated allow-list for the shared key; empty = any model.
 ALLOWED_MODELS = ""
 # /chat requests per minute per IP (per Worker isolate).

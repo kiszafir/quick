@@ -53,7 +53,7 @@ impl AppError {
 
     pub fn accessibility() -> Self {
         #[cfg(target_os = "macos")]
-        let msg = "A kijelölés másolásához engedélyezd a quick-et: Rendszerbeállítások → Adatvédelem és biztonság → Kisegítő lehetőségek.";
+        let msg = "A kijelölt szöveg másolásához a quick-nek Kisegítő lehetőségek engedély kell (Rendszerbeállítások → Adatvédelem és biztonság → Kisegítő lehetőségek). Kapcsold be a quick-et, majd próbáld újra.";
         #[cfg(not(target_os = "macos"))]
         let msg = "Nem sikerült a kijelölt szöveget lemásolni.";
         Self::new(ErrorKind::Accessibility, msg)
@@ -115,18 +115,34 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// Map transport-level reqwest failures to friendly errors.
+/// Map transport-level reqwest failures to friendly errors that keep the
+/// real cause (DNS failure, TLS error, connection refused, …). reqwest's
+/// own Display only says "error sending request", so walk the source chain.
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
-        if e.is_timeout() {
-            AppError::network("időtúllépés")
+        let kind = if e.is_timeout() {
+            "időtúllépés"
         } else if e.is_connect() {
-            AppError::network("a kapcsolat nem jött létre")
+            "a kapcsolat nem jött létre"
         } else {
-            // `without_url` keeps query strings etc. out of the message.
-            AppError::network(e.without_url())
-        }
+            "kérés sikertelen"
+        };
+        AppError::network(format!("{kind}: {}", error_chain(&e.without_url())))
     }
+}
+
+/// "outer: inner: innermost" for any error with sources.
+pub fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut source = e.source();
+    while let Some(s) = source {
+        let text = s.to_string();
+        if parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        source = s.source();
+    }
+    parts.join(": ")
 }
 
 pub type AppResult<T> = Result<T, AppError>;

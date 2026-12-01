@@ -1,12 +1,13 @@
-//! Non-secret user settings, persisted as JSON in the OS app-config dir.
+//! Non-secret user settings, persisted with `tauri-plugin-store`
+//! (`settings.json` in the app data dir, one store key per field).
 //!
 //! The API key is deliberately NOT part of this struct — it lives in the OS
 //! keychain (see `secrets.rs`).
 
-use std::{fs, path::PathBuf};
-
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use serde_json::{Map, Value};
+use tauri::AppHandle;
+use tauri_plugin_store::StoreExt;
 
 use crate::error::{AppError, AppResult};
 
@@ -48,7 +49,7 @@ impl Provider {
 
     pub fn default_model(self) -> &'static str {
         match self {
-            Provider::OpenaiCompatible => "gemini-2.5-flash",
+            Provider::OpenaiCompatible => "gemini-3.8-flash",
             Provider::Anthropic => "claude-opus-5-5",
         }
     }
@@ -62,7 +63,8 @@ pub enum Corner {
     BottomLeft,
 }
 
-/// A remembered overlay position in physical pixels.
+/// A remembered overlay position in physical pixels: `x` is the left edge,
+/// `y` the BOTTOM edge (the overlay grows upwards as its content grows).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedPosition {
     pub x: i32,
@@ -82,7 +84,8 @@ pub struct Settings {
     /// API dialect used with the user's own key.
     pub provider: Provider,
     pub model: String,
-    /// Provider base URL (OpenAI-compatible: up to `/v1`, Anthropic: host).
+    /// Base URL for the OpenAI-compatible provider (e.g. Gemini's
+    /// `…/v1beta/openai`). Anthropic always uses its fixed API host.
     pub base_url: String,
     pub system_prompt: String,
     /// Where the user last dragged the overlay to (None → use `corner`).
@@ -100,7 +103,7 @@ impl Default for Settings {
             launch_at_login: false,
             provider: Provider::default(),
             model: Provider::default().default_model().into(),
-            base_url: Provider::default().default_base_url().trim_end_matches('/').into(),
+            base_url: Provider::OpenaiCompatible.default_base_url().trim_end_matches('/').into(),
             system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
             overlay_position: None,
         }
@@ -114,7 +117,7 @@ impl Settings {
         self.auto_dismiss_secs = self.auto_dismiss_secs.clamp(3, 600);
         self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
         if self.base_url.is_empty() {
-            self.base_url = self.provider.default_base_url().trim_end_matches('/').into();
+            self.base_url = Provider::OpenaiCompatible.default_base_url().trim_end_matches('/').into();
         }
         self.model = self.model.trim().to_string();
         if self.model.is_empty() {
@@ -130,42 +133,50 @@ impl Settings {
     }
 }
 
-fn settings_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| AppError::internal(format!("Nem található a konfigurációs mappa: {e}")))?;
-    Ok(dir.join("settings.json"))
+impl Settings {
+    /// The base URL actually used for the selected provider.
+    pub fn effective_base_url(&self) -> String {
+        match self.provider {
+            Provider::OpenaiCompatible => self.base_url.clone(),
+            Provider::Anthropic => Provider::Anthropic.default_base_url().to_string(),
+        }
+    }
 }
 
-/// Load settings. Returns `(settings, first_run)`; a corrupt file falls back
-/// to defaults instead of crashing.
+const STORE_FILE: &str = "settings.json";
+
+/// Load settings. Returns `(settings, first_run)`; an unreadable store or
+/// invalid values fall back to defaults instead of crashing.
 pub fn load(app: &AppHandle) -> (Settings, bool) {
-    let Ok(path) = settings_path(app) else {
-        return (Settings::default(), true);
+    let store = match app.store(STORE_FILE) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("[quick] settings store unreadable, using defaults: {e}");
+            return (Settings::default(), false);
+        }
     };
-    match fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
-            Ok(s) => (s.sanitized(), false),
-            Err(e) => {
-                eprintln!("[quick] settings.json is invalid, using defaults: {e}");
-                (Settings::default(), false)
-            }
-        },
-        Err(_) => (Settings::default(), true),
+    if store.is_empty() {
+        return (Settings::default(), true);
+    }
+    let map: Map<String, Value> = store.entries().into_iter().collect();
+    match serde_json::from_value::<Settings>(Value::Object(map)) {
+        Ok(s) => (s.sanitized(), false),
+        Err(e) => {
+            eprintln!("[quick] invalid settings, using defaults: {e}");
+            (Settings::default(), false)
+        }
     }
 }
 
-/// Persist settings atomically (write temp file, then rename).
+/// Persist settings: every field becomes a store key, then flush to disk.
 pub fn save(app: &AppHandle, settings: &Settings) -> AppResult<()> {
-    let path = settings_path(app)?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| AppError::internal(format!("Mentési hiba: {e}")))?;
+    let fail = |e: &dyn std::fmt::Display| AppError::internal(format!("Mentési hiba: {e}"));
+    let store = app.store(STORE_FILE).map_err(|e| fail(&e))?;
+    let Value::Object(fields) = serde_json::to_value(settings).map_err(|e| fail(&e))? else {
+        return Err(AppError::internal("Mentési hiba: váratlan formátum"));
+    };
+    for (key, value) in fields {
+        store.set(key, value);
     }
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| AppError::internal(format!("Mentési hiba: {e}")))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| AppError::internal(format!("Mentési hiba: {e}")))?;
-    fs::rename(&tmp, &path).map_err(|e| AppError::internal(format!("Mentési hiba: {e}")))?;
-    Ok(())
+    store.save().map_err(|e| fail(&e))
 }

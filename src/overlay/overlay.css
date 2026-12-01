@@ -1,7 +1,7 @@
 @import "../shared/base.css";
 
-/* The window itself is transparent; the card draws the rounded corners and
-   shadow, inset by 10px so the shadow has room. */
+/* The window is transparent and resized to fit the card (+6px margin for
+   the shadow). The card sits at the bottom so growth happens upwards. */
 html,
 body {
   background: transparent;
@@ -12,26 +12,29 @@ body {
 }
 
 body {
-  padding: 10px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 
 .card {
   --overlay-opacity: 0.9;
   position: relative;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
+  flex: none;
+  padding: 8px 8px 8px 11px;
   background: var(--bg);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  overflow: hidden;
+  border-radius: 11px;
+  box-shadow: 0 4px 14px rgba(15, 15, 35, 0.16), 0 1px 3px rgba(15, 15, 35, 0.08);
+  font-size: 13px;
+  line-height: 1.45;
 
   opacity: 0;
-  transform: translateY(8px) scale(0.985);
+  transform: translateY(4px);
   transition:
-    opacity 180ms ease,
-    transform 220ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+    opacity 150ms ease,
+    transform 180ms ease;
 }
 
 .card.shown {
@@ -39,227 +42,139 @@ body {
   transform: none;
 }
 
-/* ---- Header ---- */
-.bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 9px 9px 9px 14px;
-  border-bottom: 1px solid var(--border);
-  cursor: grab;
-  flex: none;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.logo {
-  width: 14px;
-  height: 14px;
-  border-radius: 5px;
-  background: var(--accent-grad);
-  box-shadow: 0 0 0 3px rgba(124, 92, 245, 0.15);
-}
-
-.name {
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.pill {
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--text-muted);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  padding: 1px 8px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-.pill:empty {
-  display: none;
-}
-
+/* Tiny copy / close buttons, floated so the text wraps around them. */
 .actions {
+  float: right;
   display: flex;
-  gap: 2px;
+  gap: 1px;
+  margin: -3px -3px 2px 8px;
+  position: relative;
+  z-index: 1;
 }
 
 .icon-btn {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-faint);
   transition:
-    background 120ms,
-    color 120ms;
+    background 100ms,
+    color 100ms;
 }
-.icon-btn:hover:not(:disabled) {
+.icon-btn:hover {
   background: var(--bg-elev);
   color: var(--text);
 }
-.icon-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
+.icon-btn[hidden] {
+  display: none;
+}
+.icon-btn .i-check {
+  display: none;
 }
 .icon-btn.copied {
   color: var(--ok);
 }
-
-/* ---- Question preview ---- */
-.question {
-  margin: 10px 14px 0;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  background: var(--bg-elev);
-  border-radius: var(--radius-sm);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  flex: none;
+.icon-btn.copied .i-copy {
+  display: none;
+}
+.icon-btn.copied .i-check {
+  display: block;
 }
 
-/* ---- Body ---- */
+/* Answer area: scrolls once the window reaches its max height (420px). */
 .scroll {
-  flex: 1;
+  max-height: 394px;
   overflow-y: auto;
-  padding: 12px 14px 14px;
   user-select: text;
   -webkit-user-select: text;
   scrollbar-width: thin;
 }
-
 .scroll::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
 }
 .scroll::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 8px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
+  border-radius: 6px;
 }
 
 .loading {
   display: flex;
   align-items: center;
-  gap: 10px;
-  color: var(--text-muted);
-  font-size: 13px;
-  padding: 4px 0;
+  min-height: 20px;
 }
 .loading[hidden] {
   display: none;
 }
-
-.answer {
-  font-size: 14px;
+.loading .spinner {
+  width: 14px;
+  height: 14px;
 }
 
-/* Blinking caret while tokens are still streaming in. */
-.answer.streaming > :last-child::after,
-.answer.streaming:empty::after {
+.md p,
+.md ul,
+.md ol,
+.md pre,
+.md blockquote,
+.md table {
+  margin-bottom: 0.55em;
+}
+
+/* Blinking caret while tokens stream in. */
+.answer.streaming > :last-child::after {
   content: "";
   display: inline-block;
-  width: 7px;
-  height: 1.05em;
+  width: 6px;
+  height: 1em;
   margin-left: 2px;
   vertical-align: text-bottom;
   border-radius: 2px;
   background: var(--accent);
   animation: blink 1s steps(2) infinite;
 }
-
 @keyframes blink {
   50% {
     opacity: 0;
   }
 }
 
-.error {
-  display: flex;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--danger-bg);
-  border-radius: var(--radius-sm);
-  font-size: 13px;
+.error p {
+  margin: 0;
+  color: var(--danger);
+}
+.error.soft p {
+  color: var(--text-muted);
 }
 .error[hidden] {
   display: none;
 }
-.error.soft {
-  background: var(--warn-bg);
-}
-.error p {
-  margin: 0;
-}
-.error-icon {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--danger);
-  color: #fff;
-  font-weight: 700;
-  font-size: 12px;
-}
-.error.soft .error-icon {
-  background: var(--warn);
-}
 
 .link-btn {
-  margin-top: 6px;
+  display: block;
+  margin-top: 4px;
   padding: 0;
   border: none;
   background: none;
   color: var(--accent);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12px;
 }
 .link-btn:hover {
   text-decoration: underline;
 }
+.link-btn[hidden] {
+  display: none;
+}
 
-/* ---- Footer ---- */
-.foot {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 7px 14px;
-  border-top: 1px solid var(--border);
-  font-size: 11.5px;
+.notice {
+  margin: 4px 0 0;
+  font-size: 11px;
   color: var(--text-faint);
-  flex: none;
 }
-
-kbd {
-  font-family: var(--font);
-  font-size: 10.5px;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  padding: 0 4px;
-}
-
-.dismiss-bar {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  width: 100%;
-  background: var(--accent-grad);
-  transform-origin: left;
-  transform: scaleX(0);
+.notice[hidden] {
+  display: none;
 }

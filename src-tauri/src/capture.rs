@@ -31,6 +31,13 @@ enum Saved {
 /// Capture the current selection as text. Blocking — call from a worker
 /// thread (`spawn_blocking`), never from the main thread.
 pub fn capture_selection(app: &AppHandle) -> AppResult<String> {
+    // Without the Accessibility permission macOS silently drops synthetic
+    // keystrokes, which would look like "nothing selected". Fail clearly
+    // instead, before touching the clipboard.
+    if !crate::permissions::accessibility_granted() {
+        return Err(AppError::accessibility());
+    }
+
     let clipboard = app.clipboard();
 
     // 1. Snapshot the clipboard (text first, then image; other formats are

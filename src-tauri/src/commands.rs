@@ -69,13 +69,9 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     // resets it so the new corner takes effect.
     new.overlay_position = if new.corner != old.corner { None } else { old.overlay_position };
 
-    // Hotkey: register the new one; on failure restore the old one.
+    // Hotkey: register the new one (`register` keeps the old one on failure).
     if new.hotkey != old.hotkey {
-        hotkey::parse(&new.hotkey)?;
-        if let Err(e) = hotkey::register(&app, &new.hotkey) {
-            let _ = hotkey::register(&app, &old.hotkey);
-            return Err(e);
-        }
+        hotkey::register(&app, &new.hotkey)?;
     }
 
     // Launch at login.
@@ -93,6 +89,39 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
         workflow::set_shared_status(&app, *AppState::lock(&state.shared_status));
     }
     Ok(new)
+}
+
+/// Validate, register and persist a newly recorded hotkey (only that
+/// field, so other unsaved edits in the form are not saved by accident).
+#[tauri::command]
+pub fn set_hotkey(app: AppHandle, state: State<'_, AppState>, accelerator: String) -> AppResult<String> {
+    let accelerator = accelerator.trim().to_string();
+    ai::log!("hotkey requested: {accelerator}");
+    if let Err(e) = hotkey::validate(&accelerator) {
+        ai::log!("✗ hotkey rejected: {}", e.message);
+        return Err(e);
+    }
+    if let Err(e) = hotkey::register(&app, &accelerator) {
+        ai::log!("✗ hotkey registration failed: {}", e.message);
+        return Err(e);
+    }
+    let snapshot = {
+        let mut s = AppState::lock(&state.settings);
+        s.hotkey = accelerator.clone();
+        s.clone()
+    };
+    settings::save(&app, &snapshot)?;
+    Ok(accelerator)
+}
+
+/// Pause / resume the main hotkey while the settings window records one.
+#[tauri::command]
+pub fn hotkey_recording(app: AppHandle, active: bool) {
+    if active {
+        hotkey::suspend(&app);
+    } else {
+        hotkey::resume(&app);
+    }
 }
 
 #[tauri::command]
@@ -138,18 +167,70 @@ pub async fn get_mode(app: AppHandle) -> String {
     .into()
 }
 
+/// Result of "Test connection", shown verbatim in Settings.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestReport {
+    pub ok: bool,
+    /// "own" | "shared"
+    pub mode: &'static str,
+    pub url: String,
+    pub model: String,
+    pub millis: u128,
+    /// The model's reply on success, the real error message on failure.
+    pub message: String,
+}
+
+/// Sends a tiny real streaming request through exactly the same code path
+/// as the hotkey (same route resolution, same request, same SSE parser).
 #[tauri::command]
-pub async fn test_connection(app: AppHandle) -> AppResult<String> {
+pub async fn test_connection(app: AppHandle) -> TestReport {
     let state = app.state::<AppState>();
     let s = state.settings();
-    if let Some(key) = secrets::get_api_key(s.provider) {
-        ai::test_direct(&state.http, s.provider, &s.base_url, &key, &s.model).await?;
-        return Ok(format!("Sikeres kapcsolat (saját kulcs, modell: {}).", s.model));
-    }
-    match backend::shared_status(&state.http, &backend_url()).await {
-        SharedStatus::Enabled => Ok("A quick szerver elérhető, a közös kulcs aktív.".into()),
-        SharedStatus::Disabled => Err(AppError::shared_disabled()),
-        SharedStatus::Unknown => Err(AppError::backend_down()),
+    ai::log!("Test connection pressed");
+    let started = std::time::Instant::now();
+
+    let resolved = match workflow::resolve_route(&s) {
+        Ok(r) => r,
+        Err(e) => {
+            return TestReport {
+                ok: false,
+                mode: "own",
+                url: String::new(),
+                model: s.model.clone(),
+                millis: 0,
+                message: e.message,
+            }
+        }
+    };
+    let url = ai::request_url(&resolved.route);
+    let model = resolved.model.clone().unwrap_or_else(|| "(szerver alapértelmezett)".into());
+    let mode = if resolved.shared { "shared" } else { "own" };
+    let ping = [ai::Message { role: "user", content: "Reply with exactly: ok".into() }];
+
+    let result = ai::stream_chat(&state.http, &resolved.route, resolved.model.as_deref(), &ping, |_| {}).await;
+    let millis = started.elapsed().as_millis();
+    match result {
+        Ok(reply) if !reply.trim().is_empty() => {
+            if resolved.shared {
+                workflow::set_shared_status(&app, SharedStatus::Enabled);
+            }
+            TestReport { ok: true, mode, url, model, millis, message: reply.trim().chars().take(200).collect() }
+        }
+        Ok(_) => TestReport {
+            ok: false,
+            mode,
+            url,
+            model,
+            millis,
+            message: "A kérés sikerült (HTTP 200), de nem jött szöveg a válaszban. Részletek a terminál naplójában.".into(),
+        },
+        Err(e) => {
+            if e.kind == crate::error::ErrorKind::SharedDisabled {
+                workflow::set_shared_status(&app, SharedStatus::Disabled);
+            }
+            TestReport { ok: false, mode, url, model, millis, message: e.message }
+        }
     }
 }
 
@@ -159,6 +240,12 @@ pub async fn test_connection(app: AppHandle) -> AppResult<String> {
 pub fn hide_overlay(app: AppHandle, state: State<'_, AppState>) {
     state.cancel_job();
     overlay::hide(&app);
+}
+
+/// The overlay page reports its content height; the window follows.
+#[tauri::command]
+pub fn resize_overlay(app: AppHandle, height: f64) {
+    overlay::resize(&app, height);
 }
 
 #[tauri::command]
@@ -177,6 +264,17 @@ pub fn copy_to_clipboard(app: AppHandle, text: String) -> AppResult<()> {
 #[tauri::command]
 pub fn open_settings(app: AppHandle) {
     crate::tray::show_settings(&app);
+}
+
+/// `true` when selection capture is allowed (always `true` off macOS).
+#[tauri::command]
+pub fn accessibility_status() -> bool {
+    crate::permissions::accessibility_granted()
+}
+
+#[tauri::command]
+pub fn open_accessibility_settings() -> AppResult<()> {
+    crate::permissions::request_accessibility()
 }
 
 // ---- Admin --------------------------------------------------------------------
@@ -202,8 +300,12 @@ pub async fn admin_login(app: AppHandle, username: String, password: String) -> 
 }
 
 #[tauri::command]
-pub fn admin_logout(state: State<'_, AppState>) {
-    *AppState::lock(&state.admin_token) = None;
+pub async fn admin_logout(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let token = AppState::lock(&state.admin_token).take();
+    if let Some(token) = token {
+        backend::admin_logout(&state.http, &backend_url(), &token).await;
+    }
 }
 
 #[tauri::command]

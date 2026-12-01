@@ -44,13 +44,36 @@
           <h1>Általános</h1>
           <p class="lead">Jelölj ki szöveget bárhol, nyomd meg a gyorsbillentyűt, és a válasz megjelenik a sarokban.</p>
 
+          <div id="ax-banner" class="banner" hidden>
+            <div class="banner-icon">!</div>
+            <div class="banner-body">
+              <strong>Kisegítő lehetőségek engedély szükséges</strong>
+              <p>A quick a kijelölt szöveget egy szimulált <kbd>⌘C</kbd> billentyűparanccsal másolja ki. Ehhez a macOS-ben engedélyezni kell: Rendszerbeállítások → Adatvédelem és biztonság → Kisegítő lehetőségek → kapcsold be a quick-et. Fejlesztői módban (<code>npm run tauri dev</code>) a terminál alkalmazásodat kell engedélyezni.</p>
+              <div class="banner-actions">
+                <button id="ax-open" class="btn primary" type="button">Rendszerbeállítások megnyitása</button>
+                <button id="ax-recheck" class="btn ghost" type="button">Újraellenőrzés</button>
+              </div>
+            </div>
+          </div>
+
           <div class="group">
             <div class="row">
               <div class="row-text">
                 <label>Gyorsbillentyű</label>
-                <span class="help">Kattints a mezőbe, majd nyomd le az új kombinációt.</span>
+                <span class="help">Kattints a mezőre, és nyomd le a kombinációt — pl. ⌘Space, ⌃Q, ⌥K vagy egy F-billentyű. Azonnal mentődik. Esc: mégse.</span>
+                <span id="hotkey-msg" class="result"></span>
               </div>
               <button id="hotkey" class="hotkey" type="button"></button>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label for="hotkey-text">…vagy írd be</label>
+                <span class="help">Ha a macOS elkapja a kombinációt, mielőtt a quick látná (pl. ⌘Space, amíg a Spotlight használja).</span>
+              </div>
+              <div class="inline">
+                <input id="hotkey-text" class="hotkey-text" type="text" spellcheck="false" autocomplete="off" placeholder="pl. Cmd+Space, Ctrl+Q" />
+                <button id="hotkey-apply" class="btn" type="button">Beállítás</button>
+              </div>
             </div>
             <div class="row">
               <div class="row-text">
@@ -131,8 +154,8 @@
           </div>
 
           <div class="group">
-            <div class="stack">
-              <label for="base-url">Alap-URL</label>
+            <div class="stack" id="base-url-row">
+              <label for="base-url">Alap-URL (OpenAI-kompatibilis)</label>
               <input id="base-url" type="url" spellcheck="false" placeholder="https://api.openai.com/v1" />
             </div>
             <div class="stack">

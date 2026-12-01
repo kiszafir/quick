@@ -17,6 +17,13 @@ use serde_json::{json, Value};
 use crate::error::{AppError, AppResult, ErrorKind};
 use crate::settings::Provider;
 
+/// Diagnostics go to stderr (the `npm run tauri dev` terminal). Never pass
+/// API keys or selection text here.
+macro_rules! log {
+    ($($arg:tt)*) => { eprintln!("[quick] {}", format!($($arg)*)) };
+}
+pub(crate) use log;
+
 /// Anthropic API version header sent with every native request.
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Beta flag for server-side refusal fallbacks (see `anthropic_body`).
@@ -63,6 +70,23 @@ pub fn build_messages(system_prompt: &str, selection: &str) -> Vec<Message> {
 
 /// Max time to wait for the next chunk before declaring the stream dead.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `{base}/chat/completions`, tolerant of a trailing `/` and of users
+/// pasting the full endpoint URL instead of the base URL.
+fn openai_chat_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    format!("{base}/chat/completions")
+}
+
+/// The request URL for a route (for requests and logs).
+pub fn request_url(route: &Route) -> String {
+    match route {
+        Route::Direct { provider: Provider::OpenaiCompatible, base_url, .. } => openai_chat_url(base_url),
+        Route::Direct { provider: Provider::Anthropic, base_url, .. } => anthropic_messages_url(base_url),
+        Route::Shared { backend_url } => format!("{}/chat", backend_url.trim_end_matches('/')),
+    }
+}
 
 /// `https://api.anthropic.com` and `https://api.anthropic.com/v1` both work.
 fn anthropic_messages_url(base_url: &str) -> String {
@@ -130,9 +154,21 @@ pub async fn stream_chat(
     messages: &[Message],
     mut on_delta: impl FnMut(&str),
 ) -> AppResult<String> {
+    let url = request_url(route);
+    let started = std::time::Instant::now();
+    log!(
+        "→ POST {url} | {} | model: {} | messages: {} | stream: true",
+        match route {
+            Route::Direct { provider: Provider::OpenaiCompatible, .. } => "OpenAI-compatible, Authorization: Bearer <own key>",
+            Route::Direct { provider: Provider::Anthropic, .. } => "Anthropic native, x-api-key: <own key>",
+            Route::Shared { .. } => "shared backend (no key sent)",
+        },
+        model.unwrap_or("(backend default)"),
+        messages.len(),
+    );
     let request = match route {
-        Route::Direct { provider: Provider::OpenaiCompatible, base_url, api_key } => http
-            .post(format!("{base_url}/chat/completions"))
+        Route::Direct { provider: Provider::OpenaiCompatible, api_key, .. } => http
+            .post(&url)
             .bearer_auth(api_key)
             .json(&json!({ "model": model.unwrap_or_default(), "messages": messages, "stream": true })),
         Route::Direct { provider: Provider::Anthropic, base_url, api_key } => {
@@ -148,23 +184,43 @@ pub async fn stream_chat(
         }
     };
 
-    let response = request.header("Accept", "text/event-stream").send().await?;
+    let response = match request.header("Accept", "text/event-stream").send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let err = AppError::from(e);
+            log!("✗ request failed before any response: {}", err.message);
+            return Err(err);
+        }
+    };
 
     let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("?")
+        .to_string();
+    log!("← HTTP {} | content-type: {content_type} | {} ms", status.as_u16(), started.elapsed().as_millis());
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(map_http_error(route, status.as_u16(), &body));
+        log!("✗ error body: {}", snippet(&body, 600));
+        let err = map_http_error(route, status.as_u16(), &body);
+        log!("✗ shown to user: {}", err.message);
+        return Err(err);
     }
 
     let dialect = route.dialect();
     let mut stream = response.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut answer = String::new();
+    let mut deltas = 0usize;
+    let mut first_line: Option<String> = None;
 
+    let result: AppResult<()> = async {
     loop {
         let next = tokio::time::timeout(CHUNK_TIMEOUT, stream.next())
             .await
-            .map_err(|_| AppError::network("a válasz túl sokáig nem érkezett"))?;
+            .map_err(|_| AppError::network("a válasz túl sokáig nem érkezett (60 mp)"))?;
         let Some(chunk) = next else { break };
         buffer.extend_from_slice(&chunk?);
 
@@ -172,17 +228,48 @@ pub async fn stream_chat(
         while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buffer.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line);
-            match parse_sse_line(dialect, line.trim())? {
+            let line = line.trim();
+            if first_line.is_none() && !line.is_empty() {
+                first_line = Some(snippet(line, 300));
+            }
+            match parse_sse_line(dialect, line)? {
                 SseEvent::Delta(text) => {
+                    deltas += 1;
                     answer.push_str(&text);
                     on_delta(&text);
                 }
-                SseEvent::Done => return Ok(answer),
+                SseEvent::Done => return Ok(()),
                 SseEvent::Skip => {}
             }
         }
     }
-    Ok(answer)
+    Ok(())
+    }
+    .await;
+
+    match &result {
+        Ok(()) => log!(
+            "✓ stream finished | {deltas} text chunks | {} chars | {} ms",
+            answer.chars().count(),
+            started.elapsed().as_millis()
+        ),
+        Err(e) => log!("✗ stream error after {deltas} chunks: {}", e.message),
+    }
+    if result.is_ok() && answer.is_empty() {
+        // Usually a format mismatch — show what the server actually sent.
+        log!("✗ no text received; first stream line was: {}", first_line.as_deref().unwrap_or("(nothing)"));
+    }
+    result.map(|()| answer)
+}
+
+/// First `max` chars of `s`, on one line (for logs).
+fn snippet(s: &str, max: usize) -> String {
+    let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > max {
+        format!("{}…", one_line.chars().take(max).collect::<String>())
+    } else {
+        one_line
+    }
 }
 
 enum SseEvent {
@@ -252,15 +339,23 @@ fn map_http_error(route: &Route, status: u16, body: &str) -> AppError {
     // Gemini answers a bad key with 400 "Please pass a valid API key".
     let mentions_key = provider_msg.as_deref().is_some_and(|m| m.to_lowercase().contains("api key"));
     if matches!(route, Route::Direct { .. }) && status == 400 && mentions_key {
-        return AppError::auth();
+        return AppError::new(
+            ErrorKind::Auth,
+            format!("{} ({status}: {})", AppError::auth().message, provider_msg.as_deref().unwrap_or("")),
+        );
     }
+    // Append the provider's own words to our friendly message.
+    let with_detail = |e: AppError| match &provider_msg {
+        Some(m) => AppError::new(e.kind, format!("{} ({status}: {m})", e.message)),
+        None => AppError::new(e.kind, format!("{} (HTTP {status})", e.message)),
+    };
     match (route, status) {
-        (_, 429) => AppError::rate_limited(),
-        (Route::Direct { .. }, 401 | 403) => AppError::auth(),
-        (Route::Direct { .. }, 404) => AppError::new(
+        (_, 429) => with_detail(AppError::rate_limited()),
+        (Route::Direct { .. }, 401 | 403) => with_detail(AppError::auth()),
+        (Route::Direct { .. }, 404) => with_detail(AppError::new(
             ErrorKind::Provider,
             "A modell vagy az alap-URL nem található. Ellenőrizd a beállításokat.",
-        ),
+        )),
         (Route::Direct { provider: Provider::Anthropic, .. }, 529) => AppError::new(
             ErrorKind::Provider,
             "Az Anthropic API most túlterhelt. Próbáld újra egy kicsit később.",
@@ -274,33 +369,6 @@ fn map_http_error(route: &Route, status: u16, body: &str) -> AppError {
                 None => format!("A szolgáltató hibát adott ({status})."),
             },
         ),
-    }
-}
-
-/// Small non-streaming call used by the "Test connection" button.
-pub async fn test_direct(
-    http: &reqwest::Client,
-    provider: Provider,
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-) -> AppResult<()> {
-    let route = Route::Direct { provider, base_url: base_url.to_string(), api_key: api_key.to_string() };
-    let ping = [Message { role: "user", content: "Reply with the single word: ok".into() }];
-    let request = match provider {
-        Provider::OpenaiCompatible => http
-            .post(format!("{base_url}/chat/completions"))
-            .bearer_auth(api_key)
-            .json(&json!({ "model": model, "messages": ping })),
-        Provider::Anthropic => anthropic_request(http, base_url, api_key, model, &anthropic_body(model, &ping, false, 256)),
-    };
-    let resp = request.send().await?;
-    let status = resp.status();
-    if status.is_success() {
-        Ok(())
-    } else {
-        let body = resp.text().await.unwrap_or_default();
-        Err(map_http_error(&route, status.as_u16(), &body))
     }
 }
 
@@ -341,6 +409,14 @@ mod tests {
     }
 
     #[test]
+    fn openai_url_normalisation() {
+        let want = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+        assert_eq!(openai_chat_url("https://generativelanguage.googleapis.com/v1beta/openai/"), want);
+        assert_eq!(openai_chat_url("https://generativelanguage.googleapis.com/v1beta/openai"), want);
+        assert_eq!(openai_chat_url(" https://generativelanguage.googleapis.com/v1beta/openai/chat/completions "), want);
+    }
+
+    #[test]
     fn anthropic_url_normalisation() {
         assert_eq!(anthropic_messages_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
         assert_eq!(anthropic_messages_url("https://api.anthropic.com/v1/"), "https://api.anthropic.com/v1/messages");
@@ -361,5 +437,31 @@ mod tests {
         let route = Route::Shared { backend_url: "x".into() };
         let e = map_http_error(&route, 403, r#"{"error":"shared_disabled"}"#);
         assert_eq!(e.kind, ErrorKind::SharedDisabled);
+    }
+}
+
+/// Live check against Gemini's real endpoint (network; run manually with
+/// `cargo test live_gemini -- --ignored --nocapture`). Uses QUICK_TEST_GEMINI_KEY
+/// if set, otherwise a fake key, which must yield the provider's real message.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_gemini() {
+        let key = std::env::var("QUICK_TEST_GEMINI_KEY").unwrap_or_else(|_| "fake-key-for-test".into());
+        let route = Route::Direct {
+            provider: Provider::OpenaiCompatible,
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai/".into(),
+            api_key: key,
+        };
+        let http = reqwest::Client::new();
+        let msgs = build_messages("Answer concisely and clearly.", "Say hi in one word.");
+        let r = stream_chat(&http, &route, Some("gemini-3.8-flash"), &msgs, |_| {}).await;
+        match r {
+            Ok(answer) => println!("ANSWER: {answer}"),
+            Err(e) => println!("ERROR kind={:?} message={}", e.kind, e.message),
+        }
     }
 }

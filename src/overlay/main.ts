@@ -1,47 +1,66 @@
-// Overlay page: receives streamed answer events from Rust and renders them.
+// Compact overlay: just the streamed answer, a tiny copy button and ×.
 //
-// Events (see src-tauri/src/overlay.rs):
-//   overlay:config  { opacity, autoDismiss, autoDismissSecs }
-//   overlay:start   { question: string | null, mode: "own" | "shared" }
-//   overlay:delta   { text }
+// Events from Rust (src-tauri/src/overlay.rs, hotkey.rs):
+//   overlay:config   { opacity, autoDismiss, autoDismissSecs }
+//   overlay:start    { truncated }           new request (spinner)
+//   overlay:delta    { text }                streamed answer text
 //   overlay:done
-//   overlay:error   { kind, message }
+//   overlay:error    { kind, message }
+//   overlay:dismiss                          global Esc while visible
+//
+// The window never takes keyboard focus (so Esc arrives as a global
+// shortcut), and it is resized to fit this page's content.
 
 import "./overlay.css";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { api, type AppError, type OverlayConfig } from "../shared/api";
+import { api, type AppError, type OverlayConfig, type StartPayload } from "../shared/api";
 import { renderMarkdown } from "./markdown";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const card = $("card");
-const modePill = $("mode");
-const question = $("question");
 const scroll = $("scroll");
 const loading = $("loading");
-const loadingText = $("loading-text");
 const answerEl = $("answer");
 const errorBox = $("error");
 const errorText = $("error-text");
 const errorSettings = $<HTMLButtonElement>("error-settings");
-const status = $("status");
+const errorAccessibility = $<HTMLButtonElement>("error-accessibility");
+const notice = $("notice");
 const copyBtn = $<HTMLButtonElement>("copy");
 const closeBtn = $<HTMLButtonElement>("close");
-const dismissBar = $("dismiss-bar");
 
 let config: OverlayConfig = { opacity: 0.9, autoDismiss: false, autoDismissSecs: 20 };
 let answer = "";
 let renderQueued = false;
 let closing = false;
 
-// ---- Config ---------------------------------------------------------------
-
 function applyConfig(c: OverlayConfig) {
   config = c;
   card.style.setProperty("--overlay-opacity", String(c.opacity));
 }
 
-// ---- Rendering ------------------------------------------------------------
+// ---- Size to content ----------------------------------------------------------
+
+let lastHeight = 0;
+let sizeQueued = false;
+
+/** Tell Rust how tall the window must be (card + 6px margin top/bottom). */
+function syncSize() {
+  if (sizeQueued) return;
+  sizeQueued = true;
+  requestAnimationFrame(() => {
+    sizeQueued = false;
+    const height = Math.ceil(card.offsetHeight + 12); // offsetHeight ignores the fade transform
+    if (Math.abs(height - lastHeight) < 1) return;
+    lastHeight = height;
+    invoke("resize_overlay", { height }).catch(() => {});
+  });
+}
+new ResizeObserver(syncSize).observe(card);
+
+// ---- Rendering ----------------------------------------------------------------
 
 /** Re-render markdown at most once per frame while tokens stream in. */
 function queueRender() {
@@ -49,7 +68,7 @@ function queueRender() {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
+    const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 30;
     answerEl.innerHTML = renderMarkdown(answer);
     if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
   });
@@ -60,33 +79,33 @@ function reset() {
   closing = false;
   answer = "";
   answerEl.innerHTML = "";
-  answerEl.classList.remove("streaming");
+  answerEl.classList.add("streaming");
   errorBox.hidden = true;
   errorBox.classList.remove("soft");
   errorSettings.hidden = true;
+  errorAccessibility.hidden = true;
+  notice.hidden = true;
   loading.hidden = false;
-  loadingText.textContent = "Kijelölés beolvasása…";
-  question.hidden = true;
-  copyBtn.disabled = true;
-  status.textContent = "";
+  copyBtn.hidden = true;
+  copyBtn.classList.remove("copied");
   scroll.scrollTop = 0;
 }
 
 function showCard() {
-  // Force a reflow so the fade-in transition runs every time.
   card.classList.remove("shown");
-  void card.offsetWidth;
+  void card.offsetWidth; // restart the fade-in
   card.classList.add("shown");
+  syncSize();
 }
 
-// ---- Close / auto-dismiss ---------------------------------------------------
+// ---- Close / auto-dismiss -------------------------------------------------------
 
 async function close() {
   if (closing) return;
   closing = true;
   stopAutoDismiss();
   card.classList.remove("shown");
-  await new Promise((r) => setTimeout(r, 170)); // let the fade-out finish
+  await new Promise((r) => setTimeout(r, 150)); // let the fade-out finish
   await api.hideOverlay().catch(() => {});
 }
 
@@ -99,65 +118,48 @@ function startAutoDismiss() {
   dismissRemaining = config.autoDismissSecs * 1000;
   resumeAutoDismiss();
 }
-
 function resumeAutoDismiss() {
   if (dismissRemaining <= 0 || dismissTimer !== undefined) return;
   dismissStartedAt = performance.now();
-  const total = config.autoDismissSecs * 1000;
-  dismissBar.style.transition = "none";
-  dismissBar.style.transform = `scaleX(${dismissRemaining / total})`;
-  void dismissBar.offsetWidth;
-  dismissBar.style.transition = `transform ${dismissRemaining}ms linear`;
-  dismissBar.style.transform = "scaleX(0)";
   dismissTimer = window.setTimeout(close, dismissRemaining);
 }
-
 function pauseAutoDismiss() {
   if (dismissTimer === undefined) return;
   clearTimeout(dismissTimer);
   dismissTimer = undefined;
   dismissRemaining -= performance.now() - dismissStartedAt;
-  const total = config.autoDismissSecs * 1000;
-  dismissBar.style.transition = "none";
-  dismissBar.style.transform = `scaleX(${Math.max(0, dismissRemaining) / total})`;
 }
-
 function stopAutoDismiss() {
   if (dismissTimer !== undefined) clearTimeout(dismissTimer);
   dismissTimer = undefined;
   dismissRemaining = 0;
-  dismissBar.style.transition = "none";
-  dismissBar.style.transform = "scaleX(0)";
 }
 
-// Hovering the overlay pauses auto-dismiss so you can keep reading.
+// Hovering pauses auto-dismiss so you can keep reading.
 card.addEventListener("mouseenter", pauseAutoDismiss);
 card.addEventListener("mouseleave", resumeAutoDismiss);
 
-// ---- UI events --------------------------------------------------------------
+// ---- UI events --------------------------------------------------------------------
 
 closeBtn.addEventListener("click", close);
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    close();
-  }
-});
 
 copyBtn.addEventListener("click", async () => {
   if (!answer) return;
   try {
     await api.copyToClipboard(answer);
     copyBtn.classList.add("copied");
-    status.textContent = "Kimásolva a vágólapra ✓";
     setTimeout(() => copyBtn.classList.remove("copied"), 1200);
   } catch {
-    status.textContent = "Másolás sikertelen";
+    /* ignore */
   }
 });
 
+errorAccessibility.addEventListener("click", () => {
+  api.openAccessibilitySettings().catch(() => {});
+  close();
+});
 errorSettings.addEventListener("click", () => {
-  api.openSettings();
+  api.openSettings().catch(() => {});
   close();
 });
 
@@ -166,25 +168,23 @@ answerEl.addEventListener("click", (e) => {
   if ((e.target as HTMLElement).closest("a")) e.preventDefault();
 });
 
-// ---- Backend events ---------------------------------------------------------
+// ---- Backend events -----------------------------------------------------------------
 
 const SOFT_ERRORS = new Set(["empty_selection", "rate_limited"]);
-const SETTINGS_ERRORS = new Set(["shared_disabled", "auth", "backend_down", "provider", "accessibility"]);
+const SETTINGS_ERRORS = new Set(["shared_disabled", "auth", "backend_down", "provider", "internal"]);
 
 async function init() {
   applyConfig(await api.getOverlayConfig().catch(() => config));
 
   await listen<OverlayConfig>("overlay:config", (e) => applyConfig(e.payload));
 
-  await listen<{ question: string | null; mode: "own" | "shared" }>("overlay:start", (e) => {
+  await listen<StartPayload>("overlay:start", (e) => {
     reset();
-    modePill.textContent = e.payload.mode === "own" ? "Saját kulcs" : "Közös kulcs";
-    if (e.payload.question) {
-      question.textContent = e.payload.question;
-      question.hidden = false;
-      loadingText.textContent = "Gondolkodom…";
-      answerEl.classList.add("streaming");
-      status.textContent = "Válasz generálása…";
+    const t = e.payload.truncated;
+    if (t) {
+      const fmt = (n: number) => n.toLocaleString("hu-HU");
+      notice.textContent = `Hosszú kijelölés: az első ${fmt(t.sentChars)} / ${fmt(t.originalChars)} karakter lett elküldve.`;
+      notice.hidden = false;
     }
     showCard();
   });
@@ -192,7 +192,7 @@ async function init() {
   await listen<{ text: string }>("overlay:delta", (e) => {
     loading.hidden = true;
     answer += e.payload.text;
-    copyBtn.disabled = false;
+    copyBtn.hidden = false;
     queueRender();
   });
 
@@ -200,7 +200,6 @@ async function init() {
     loading.hidden = true;
     answerEl.classList.remove("streaming");
     answerEl.innerHTML = renderMarkdown(answer);
-    status.textContent = "Kész";
     startAutoDismiss();
   });
 
@@ -210,10 +209,13 @@ async function init() {
     errorText.textContent = e.payload.message;
     errorBox.classList.toggle("soft", SOFT_ERRORS.has(e.payload.kind));
     errorSettings.hidden = !SETTINGS_ERRORS.has(e.payload.kind);
+    errorAccessibility.hidden = e.payload.kind !== "accessibility";
     errorBox.hidden = false;
-    status.textContent = answer ? "Megszakadt" : "";
     showCard();
   });
+
+  // Global Esc (registered by Rust only while the overlay is visible).
+  await listen("overlay:dismiss", close);
 }
 
 init();

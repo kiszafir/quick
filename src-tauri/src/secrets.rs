@@ -26,12 +26,24 @@ fn entry(provider: Provider) -> AppResult<Entry> {
         .map_err(|e| AppError::internal(format!("A kulcstartó nem érhető el: {e}")))
 }
 
-/// Returns the stored key, or `None` if there is none (or the keychain is
-/// unavailable — in that case we silently fall back to shared mode).
+/// Look up the stored key. `Ok(None)` means "no key saved"; `Err` means
+/// the keychain refused or failed (e.g. a denied access prompt after an
+/// unsigned dev rebuild) — callers must surface that instead of silently
+/// falling back to shared mode.
+pub fn lookup_api_key(provider: Provider) -> AppResult<Option<String>> {
+    match entry(provider)?.get_password() {
+        Ok(key) => {
+            let key = key.trim().to_string();
+            Ok((!key.is_empty()).then_some(key))
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(AppError::internal(format!("A kulcstartó nem adta ki az API-kulcsot: {e}"))),
+    }
+}
+
+/// Convenience for places where a keychain error can be treated as "no key".
 pub fn get_api_key(provider: Provider) -> Option<String> {
-    let key = entry(provider).ok()?.get_password().ok()?;
-    let key = key.trim().to_string();
-    (!key.is_empty()).then_some(key)
+    lookup_api_key(provider).ok().flatten()
 }
 
 pub fn has_api_key(provider: Provider) -> bool {
