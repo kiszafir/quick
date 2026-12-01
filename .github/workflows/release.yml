@@ -1,8 +1,19 @@
-# Builds quick for macOS (Apple Silicon + Intel .dmg) and Windows (.msi + .exe)
-# and attaches the installers to a draft GitHub Release whenever a version
-# tag (v*) is pushed. Builds are unsigned.
+# Builds quick for macOS (Apple Silicon + Intel .dmg) and Windows (.msi +
+# .exe) and attaches the installers to a draft GitHub Release whenever a
+# version tag (v*) is pushed:
 #
 #   git tag v0.1.0 && git push origin v0.1.0
+#
+# No paid certificates are used:
+# - macOS: the app is AD-HOC signed (`codesign --deep --force --sign -`)
+#   before the .dmg is built. That gives it a valid signature so macOS
+#   doesn't call the download "damaged", but it is NOT notarization:
+#   Gatekeeper still can't verify the developer, so users clear the
+#   download quarantine once (see .github/release-notes.md).
+# - Windows: unsigned (SmartScreen shows "More info → Run anyway").
+#
+# The release text comes from .github/release-notes.md, with {{TAG}} and
+# {{VERSION}} filled in, so it's reusable for every version.
 
 name: release
 
@@ -11,34 +22,72 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # needed to create the release and upload assets
+  contents: write # create the release and upload assets
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Public Worker URL baked into the app (Settings → Secrets and variables →
+  # Actions → Variables). If unset, the URL in src-tauri/src/settings.rs is used.
+  QUICK_BACKEND_URL: ${{ vars.QUICK_BACKEND_URL }}
+
 jobs:
-  build:
+  # 1. One draft release per tag, with the notes rendered from the template.
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the app version
+        id: version
+        run: |
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match version ${VERSION} in src-tauri/tauri.conf.json (expected v${VERSION}). Bump the version first."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Render release notes from the template
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Drop the leading <!-- … --> comment, then fill the placeholders.
+          awk 'BEGIN{c=0} /^<!--/{c=1} c==0{print} /-->/{c=0}' .github/release-notes.md \
+            | sed -e "s/{{TAG}}/${GITHUB_REF_NAME}/g" -e "s/{{VERSION}}/${VERSION}/g" > notes.md
+          cat notes.md
+
+      - name: Create (or reuse) the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Draft releases aren't found by tag lookups, so search the list.
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+                 --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
+          if [ -z "$ID" ]; then
+            gh release create "${GITHUB_REF_NAME}" --draft --verify-tag \
+              --title "quick ${GITHUB_REF_NAME}" --notes-file notes.md
+            ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+                   --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
+          else
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${ID}" -F body=@notes.md >/dev/null
+          fi
+          echo "id=${ID}" >> "$GITHUB_OUTPUT"
+
+  # 2. macOS: build the .app, ad-hoc sign it, package the .dmg, upload.
+  macos:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            rust_targets: aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            rust_targets: x86_64-apple-darwin
-          - platform: windows-latest
-            args: ""
-            rust_targets: ""
-
-    runs-on: ${{ matrix.platform }}
-    env:
-      # Public Worker URL baked into the app (set it under
-      # Settings → Secrets and variables → Actions → Variables).
-      QUICK_BACKEND_URL: ${{ vars.QUICK_BACKEND_URL }}
-
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -49,7 +98,54 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_targets }}
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build quick.app
+        run: npx tauri build --target ${{ matrix.target }} --bundles app
+
+      - name: Ad-hoc sign and package the .dmg
+        run: scripts/package-macos.sh ${{ matrix.target }} dist-macos
+
+      - name: Upload the .dmg to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          for FILE in dist-macos/*.dmg; do
+            NAME=$(basename "$FILE")
+            # Replace an asset of the same name (re-runs).
+            OLD=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+                    --jq ".[] | select(.name == \"${NAME}\") | .id")
+            [ -n "$OLD" ] && gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD}"
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$FILE" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
+            echo "uploaded ${NAME}"
+          done
+
+  # 3. Windows: tauri-action builds the .msi + .exe and uploads them.
+  windows:
+    needs: create-release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -62,12 +158,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "quick ${{ github.ref_name }}"
-          releaseBody: |
-            Unsigned builds.
-            - macOS: open the .dmg, drag quick to Applications, then right-click → Open the first time.
-            - Windows: run the .msi or -setup.exe; on SmartScreen choose "More info → Run anyway".
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.create-release.outputs.release_id }}

@@ -22,6 +22,45 @@ It is a normal, visible user-space app built with Tauri v2 (Rust + TypeScript).
 
 ---
 
+## Installing quick (downloaded release)
+
+Download the installer for your computer from the repo's **Releases** page. File names follow the pattern `quick_<version>_<arch>.<ext>`:
+
+| Platform | File |
+|---|---|
+| macOS, Apple Silicon (M1/M2/M3/M4…) | `quick_<version>_aarch64.dmg` |
+| macOS, Intel | `quick_<version>_x64.dmg` |
+| Windows | `quick_<version>_x64-setup.exe` or `quick_<version>_x64_en-US.msi` |
+
+### macOS
+
+> **"quick is damaged and can't be opened"?** The file is **not** corrupted. This is macOS **Gatekeeper** blocking a downloaded app that isn't notarized by Apple. quick is free and isn't signed with a paid Apple Developer certificate (its releases are only *ad-hoc* signed). Downloads are marked as "quarantined", and clearing that mark fixes it.
+
+**1. Before opening the disk image**, run this in **Terminal**. The example is version 0.1.0 on Apple Silicon:
+
+```bash
+xattr -d com.apple.quarantine ~/Downloads/quick_0.1.0_aarch64.dmg
+open ~/Downloads/quick_0.1.0_aarch64.dmg
+```
+
+**Intel Mac:** use the `x64` file instead, e.g. `~/Downloads/quick_0.1.0_x64.dmg`. For other versions, replace `0.1.0` with the version you downloaded. If you saved the file somewhere other than `~/Downloads`, use that path.
+
+**2.** Drag **quick** into **Applications**.
+
+**3. After dragging it to Applications**, clear the quarantine on the app as well:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/quick.app
+```
+
+Now open quick from Applications. It lives in the menu bar. On first use, allow it under **System Settings → Privacy & Security → Accessibility** so it can copy your selected text. If macOS still refuses to open it, go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+
+### Windows
+
+Run the `-setup.exe` or `.msi`. If SmartScreen warns about an unrecognised app, click **More info → Run anyway**. The build is unsigned.
+
+---
+
 ## Project layout
 
 ```
@@ -163,38 +202,46 @@ Then put the printed Worker URL into the app (see *Point the app at your backend
 
 ## Releases (macOS + Windows via GitHub Actions)
 
-`.github/workflows/release.yml` uses `tauri-apps/tauri-action`. When you push a `v*` tag, it builds:
+When you push a `v*` tag, `.github/workflows/release.yml` does three things:
 
-- macOS `.dmg` (Apple Silicon and Intel)
-- Windows `.msi` and NSIS `-setup.exe`
+1. **Creates one draft release.** First it checks that the tag matches `version` in `src-tauri/tauri.conf.json`, and fails early if you forgot to bump it. The text comes from **[.github/release-notes.md](.github/release-notes.md)**, a reusable template whose `{{TAG}}` and `{{VERSION}}` placeholders are filled in automatically. Edit the template to change the text for future releases, or edit the draft on GitHub to add "What's new".
+2. **Builds macOS (Apple Silicon + Intel).**
+   - `npx tauri build --bundles app` builds `quick.app`.
+   - [`scripts/package-macos.sh`](scripts/package-macos.sh) then **ad-hoc signs** it with `codesign --deep --force --sign -`, verifies the signature, and builds `quick_<version>_aarch64.dmg` / `quick_<version>_x64.dmg` from the signed app.
+   - The `.dmg` files are uploaded to the release.
+3. **Builds Windows** with `tauri-apps/tauri-action`, producing `quick_<version>_x64-setup.exe` and `quick_<version>_x64_en-US.msi`, uploaded to the same release.
 
-It then attaches them to a **draft** GitHub Release. The builds are unsigned.
+**About the macOS signing:** ad-hoc signing (`--sign -`) gives the app a valid code signature for free, with no Apple Developer account. It is **not notarization**:
+- Without a valid signature, a downloaded app is often reported as "damaged". With one, that's much less likely.
+- Gatekeeper still can't verify who made the app, so first-time users clear the download quarantine with `xattr` (see *Installing quick* above).
+- Getting rid of that step entirely would need a paid Apple Developer ID certificate and notarization.
 
-One-time setup: push the repo to GitHub. Then, under **Settings → Secrets and variables → Actions → Variables**, add `QUICK_BACKEND_URL` set to your Worker URL so the CI builds include it.
+The Windows builds are unsigned. You can test the macOS packaging locally:
+
+```bash
+npx tauri build --target aarch64-apple-darwin --bundles app && scripts/package-macos.sh aarch64-apple-darwin
+```
+
+One-time setup: push the repo to GitHub. Optionally, add `QUICK_BACKEND_URL` under **Settings → Secrets and variables → Actions → Variables**; otherwise the URL in `src-tauri/src/settings.rs` is used.
 
 To make a release:
 
-1. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
-2. Commit, tag and push:
+1. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Use the same number everywhere; the tag must be `v` + that version.
+2. Commit, tag and push (example for 0.2.0):
 
    ```bash
-   git commit -am "Release v0.1.0"
+   git commit -am "Release v0.2.0"
    ```
 
    ```bash
-   git tag v0.1.0
+   git tag v0.2.0
    ```
 
    ```bash
    git push origin main --tags
    ```
 
-3. Watch the **Actions** tab. When the job finishes, open **Releases**, check the draft and publish it.
-
-Opening the unsigned builds:
-
-- **macOS:** the first time, right-click quick.app → Open. If macOS still blocks it, run `xattr -dr com.apple.quarantine /Applications/quick.app`.
-- **Windows:** on the SmartScreen warning, click "More info" → "Run anyway".
+3. Watch the **Actions** tab. When all jobs finish, open **Releases**, check the draft (notes and four installers) and publish it.
 
 ---
 

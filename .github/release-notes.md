@@ -1,0 +1,57 @@
+<!--
+  Release notes template, used for every release by .github/workflows/release.yml.
+  Placeholders replaced automatically:
+    {{TAG}}      the pushed tag, e.g. v0.2.0
+    {{VERSION}}  the version without "v", e.g. 0.2.0 (from src-tauri/tauri.conf.json)
+  Installer file names follow this pattern:
+    macOS Apple Silicon  quick_<version>_aarch64.dmg
+    macOS Intel          quick_<version>_x64.dmg
+    Windows              quick_<version>_x64_en-US.msi  /  quick_<version>_x64-setup.exe
+  Edit the draft release on GitHub to add "What's new" before publishing.
+-->
+## quick {{TAG}}
+
+### macOS — read this first
+
+macOS may say **"quick" is damaged and can't be opened**. The file is **not** corrupted. This is Gatekeeper blocking a downloaded app that isn't notarized by Apple: quick is a free, unsigned app. It's only *ad-hoc* signed, not signed with a paid Apple Developer certificate. Run these commands in **Terminal** to clear the download quarantine.
+
+**1. Before opening the disk image**, clear the quarantine on the download and open it:
+
+Apple Silicon (M1/M2/M3/M4…):
+
+```
+xattr -d com.apple.quarantine ~/Downloads/quick_{{VERSION}}_aarch64.dmg
+open ~/Downloads/quick_{{VERSION}}_aarch64.dmg
+```
+
+Intel Mac: use the `x64` file instead:
+
+```
+xattr -d com.apple.quarantine ~/Downloads/quick_{{VERSION}}_x64.dmg
+open ~/Downloads/quick_{{VERSION}}_x64.dmg
+```
+
+**2.** Drag **quick** into **Applications**.
+
+**3. After dragging it to Applications**, clear the quarantine on the app itself:
+
+```
+xattr -dr com.apple.quarantine /Applications/quick.app
+```
+
+Then start quick from Applications. It runs in the menu bar. On first use, allow it under **System Settings → Privacy & Security → Accessibility** so it can copy your selected text.
+
+> If you saved the file somewhere other than `~/Downloads`, use that path instead. If macOS still refuses, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the message about quick.
+
+### Windows
+
+Run `quick_{{VERSION}}_x64_en-US.msi` or `quick_{{VERSION}}_x64-setup.exe`. If SmartScreen warns about an unrecognised app, choose **More info → Run anyway**. The build is unsigned.
+
+### Downloads
+
+| Platform | File |
+|---|---|
+| macOS, Apple Silicon | `quick_{{VERSION}}_aarch64.dmg` |
+| macOS, Intel | `quick_{{VERSION}}_x64.dmg` |
+| Windows (installer) | `quick_{{VERSION}}_x64-setup.exe` |
+| Windows (MSI) | `quick_{{VERSION}}_x64_en-US.msi` |
