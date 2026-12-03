@@ -21,8 +21,19 @@ fn account(provider: Provider) -> &'static str {
     }
 }
 
+/// Keychain service name. Debug builds can override it with
+/// `QUICK_KEYCHAIN_SERVICE` so automated tests never touch real keys.
+fn service() -> String {
+    if cfg!(debug_assertions) {
+        if let Ok(s) = std::env::var("QUICK_KEYCHAIN_SERVICE") {
+            return s;
+        }
+    }
+    SERVICE.to_string()
+}
+
 fn entry(provider: Provider) -> AppResult<Entry> {
-    Entry::new(SERVICE, account(provider))
+    Entry::new(&service(), account(provider))
         .map_err(|e| AppError::internal(format!("A kulcstartó nem érhető el: {e}")))
 }
 

@@ -27,6 +27,10 @@ pub struct AppState {
     pub move_generation: AtomicU64,
     /// Last known shared-key status from the backend.
     pub shared_status: Mutex<SharedStatus>,
+    /// After an admin set/delete, trust `shared_status` until this moment
+    /// instead of re-reading it: Cloudflare KV may serve the old value for
+    /// up to a minute, which would make the UI claim the change failed.
+    pub shared_status_pinned_until: Mutex<Option<std::time::Instant>>,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
             last_programmatic_pos: Mutex::new(None),
             move_generation: AtomicU64::new(0),
             shared_status: Mutex::new(SharedStatus::Unknown),
+            shared_status_pinned_until: Mutex::new(None),
         }
     }
 

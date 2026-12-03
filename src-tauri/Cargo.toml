@@ -1,6 +1,6 @@
 [package]
 name = "quick"
-version = "0.1.0"
+version = "0.1.1"
 description = "quick — select text, press a hotkey, get an AI answer in a tiny overlay"
 authors = ["quick"]
 edition = "2021"

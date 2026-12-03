@@ -74,6 +74,19 @@ pub fn run() {
             if first_run {
                 tray::show_settings(&handle);
             }
+
+            // Debug builds only: run a UI self-test script in the settings
+            // webview (QUICK_SELFTEST_JS=/path/to/script.js).
+            #[cfg(debug_assertions)]
+            if let Ok(path) = std::env::var("QUICK_SELFTEST_JS") {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if let (Ok(js), Some(win)) = (std::fs::read_to_string(&path), handle.get_webview_window("settings")) {
+                        let _ = win.eval(&js);
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| match (window.label(), event) {
@@ -114,6 +127,7 @@ pub fn run() {
             commands::admin_status,
             commands::admin_set_key,
             commands::admin_delete_key,
+            commands::debug_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while building quick")

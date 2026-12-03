@@ -157,8 +157,14 @@ pub async fn get_mode(app: AppHandle) -> String {
     if secrets::has_api_key(state.settings().provider) {
         return "own".into();
     }
-    let status = backend::shared_status(&state.http, &backend_url()).await;
-    *AppState::lock(&state.shared_status) = status;
+    let pinned = AppState::lock(&state.shared_status_pinned_until).is_some_and(|until| std::time::Instant::now() < until);
+    let status = if pinned {
+        *AppState::lock(&state.shared_status)
+    } else {
+        let fresh = backend::shared_status(&state.http, &backend_url()).await;
+        *AppState::lock(&state.shared_status) = fresh;
+        fresh
+    };
     match status {
         SharedStatus::Enabled => "shared",
         SharedStatus::Disabled => "shared_disabled",
@@ -331,8 +337,10 @@ pub async fn admin_set_key(app: AppHandle, key: String) -> AppResult<AdminStatus
     let token = admin_token(&state)?;
     let r = backend::admin_set_key(&state.http, &backend_url(), &token, &key).await;
     forget_on_auth_error(&state, r)?;
-    workflow::set_shared_status(&app, SharedStatus::Enabled);
-    backend::admin_status(&state.http, &backend_url(), &token).await
+    ai::log!("admin: shared key saved on the server");
+    pin_shared_status(&app, SharedStatus::Enabled);
+    // The server confirmed the write; don't re-read (KV can lag ~1 min).
+    Ok(AdminStatus { has_shared_key: true })
 }
 
 #[tauri::command]
@@ -340,7 +348,28 @@ pub async fn admin_delete_key(app: AppHandle) -> AppResult<AdminStatus> {
     let state = app.state::<AppState>();
     let token = admin_token(&state)?;
     let r = backend::admin_delete_key(&state.http, &backend_url(), &token).await;
+    if let Err(e) = &r {
+        ai::log!("✗ admin: deleting the shared key failed: {}", e.message);
+    }
     forget_on_auth_error(&state, r)?;
-    workflow::set_shared_status(&app, SharedStatus::Disabled);
-    backend::admin_status(&state.http, &backend_url(), &token).await
+    ai::log!("admin: shared key deleted on the server (kill switch)");
+    pin_shared_status(&app, SharedStatus::Disabled);
+    // The server confirmed the delete; don't re-read (KV can lag ~1 min).
+    Ok(AdminStatus { has_shared_key: false })
+}
+
+/// Record an admin-made change and trust it for 90 s (see `AppState`).
+fn pin_shared_status(app: &AppHandle, status: SharedStatus) {
+    let state = app.state::<AppState>();
+    *AppState::lock(&state.shared_status_pinned_until) =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(90));
+    workflow::set_shared_status(app, status);
+}
+
+/// Debug builds only: lets the automated UI self-test report to the terminal.
+#[tauri::command]
+pub fn debug_log(message: String) {
+    if cfg!(debug_assertions) {
+        ai::log!("selftest: {message}");
+    }
 }

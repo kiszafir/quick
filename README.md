@@ -59,11 +59,11 @@ Run it with `bash …` as shown: that works even though the script itself was do
 **1. Before opening the disk image**, run this in **Terminal**. The example is version 0.1.0 on Apple Silicon:
 
 ```bash
-xattr -d com.apple.quarantine ~/Downloads/quick_0.1.0_aarch64.dmg
-open ~/Downloads/quick_0.1.0_aarch64.dmg
+xattr -d com.apple.quarantine ~/Downloads/quick_0.1.1_aarch64.dmg
+open ~/Downloads/quick_0.1.1_aarch64.dmg
 ```
 
-**Intel Mac:** use the `x64` file instead, e.g. `~/Downloads/quick_0.1.0_x64.dmg`. For other versions, replace `0.1.0` with the version you downloaded. If you saved the file somewhere other than `~/Downloads`, use that path.
+**Intel Mac:** use the `x64` file instead, e.g. `~/Downloads/quick_0.1.1_x64.dmg`. For other versions, replace `0.1.0` with the version you downloaded. If you saved the file somewhere other than `~/Downloads`, use that path.
 
 **2.** Drag **quick** into **Applications**.
 
