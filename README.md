@@ -38,7 +38,25 @@ Download the installer for your computer from the repo's **Releases** page. File
 
 > **"quick is damaged and can't be opened"?** The file is **not** corrupted. This is macOS **Gatekeeper** blocking a downloaded app that isn't notarized by Apple. quick is free and isn't signed with a paid Apple Developer certificate (its releases are only *ad-hoc* signed). Downloads are marked as "quarantined", and clearing that mark fixes it.
 
-**Easiest — karantén-feloldó szkript:** every release also includes [`fix-quarantine-macos.sh`](scripts/fix-quarantine-macos.sh). Download it next to the `.dmg`, then run:
+**Easiest — one command (clean reinstall).** Paste this into **Terminal**:
+
+```bash
+curl -fsSL https://github.com/kiszafir/quick/releases/latest/download/install-quick-macos.sh | bash
+```
+
+It always installs the **newest** release, and does everything in one go:
+- quits quick if it's running
+- deletes earlier copies: `quick.app` in Applications (and `~/Applications`) and old `quick_*.dmg` files in Downloads
+- downloads the right `.dmg` for your Mac and clears its quarantine
+- installs quick into Applications, clears the app's quarantine and opens it
+
+Your settings and the API key saved in the keychain are kept. To only remove quick, run it with `--uninstall`:
+
+```bash
+curl -fsSL https://github.com/kiszafir/quick/releases/latest/download/install-quick-macos.sh | bash -s -- --uninstall
+```
+
+**Already downloaded the `.dmg`? — karantén-feloldó szkript:** every release also includes [`fix-quarantine-macos.sh`](scripts/fix-quarantine-macos.sh). Download it next to the `.dmg`, then run:
 
 ```bash
 bash ~/Downloads/fix-quarantine-macos.sh
@@ -61,11 +79,11 @@ Run it with `bash …` as shown: that works even though the script itself was do
 **1. Before opening the disk image**, run this in **Terminal**. The example is version 0.1.0 on Apple Silicon:
 
 ```bash
-xattr -d com.apple.quarantine ~/Downloads/quick_0.1.1_aarch64.dmg
-open ~/Downloads/quick_0.1.1_aarch64.dmg
+xattr -d com.apple.quarantine ~/Downloads/quick_0.1.2_aarch64.dmg
+open ~/Downloads/quick_0.1.2_aarch64.dmg
 ```
 
-**Intel Mac:** use the `x64` file instead, e.g. `~/Downloads/quick_0.1.1_x64.dmg`. For other versions, replace `0.1.0` with the version you downloaded. If you saved the file somewhere other than `~/Downloads`, use that path.
+**Intel Mac:** use the `x64` file instead, e.g. `~/Downloads/quick_0.1.2_x64.dmg`. For other versions, replace `0.1.0` with the version you downloaded. If you saved the file somewhere other than `~/Downloads`, use that path.
 
 **2.** Drag **quick** into **Applications**.
 

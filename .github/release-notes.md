@@ -15,7 +15,15 @@
 
 macOS may say **"quick" is damaged and can't be opened**. The file is **not** corrupted. This is Gatekeeper blocking a downloaded app that isn't notarized by Apple: quick is a free, unsigned app. It's only *ad-hoc* signed, not signed with a paid Apple Developer certificate. Clearing the download quarantine fixes it.
 
-**Easiest — karantén-feloldó szkript:** download **`fix-quarantine-macos.sh`** from the assets below, next to the `.dmg`, then run in **Terminal**:
+**Easiest — one command (clean reinstall):** paste this into **Terminal**. It quits quick, deletes earlier copies (the app and old `quick_*.dmg` downloads), downloads the newest release for your Mac, clears the quarantine, installs and opens it. Your settings and saved API key are kept.
+
+```
+curl -fsSL https://github.com/kiszafir/quick/releases/latest/download/install-quick-macos.sh | bash
+```
+
+To only remove quick: add ` -s -- --uninstall` after `bash`.
+
+**Already downloaded the `.dmg`? — karantén-feloldó szkript:** download **`fix-quarantine-macos.sh`** from the assets below, next to the `.dmg`, then run in **Terminal**:
 
 ```
 bash ~/Downloads/fix-quarantine-macos.sh
@@ -61,6 +69,7 @@ Run `quick_{{VERSION}}_x64_en-US.msi` or `quick_{{VERSION}}_x64-setup.exe`. If S
 
 | Platform | File |
 |---|---|
+| macOS one-step installer (optional) | `install-quick-macos.sh` |
 | macOS quarantine fix (optional) | `fix-quarantine-macos.sh` |
 | macOS, Apple Silicon | `quick_{{VERSION}}_aarch64.dmg` |
 | macOS, Intel | `quick_{{VERSION}}_x64.dmg` |

@@ -87,10 +87,10 @@ jobs:
           fi
           echo "id=${ID}" >> "$GITHUB_OUTPUT"
 
-      - name: Attach the macOS quarantine-fix script
+      - name: Attach the macOS install and quarantine-fix scripts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" scripts/fix-quarantine-macos.sh --clobber
+        run: gh release upload "${GITHUB_REF_NAME}" scripts/install-quick-macos.sh scripts/fix-quarantine-macos.sh --clobber
 
   # 2. macOS: build the .app, ad-hoc sign it, package the .dmg, upload.
   macos:

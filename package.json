@@ -1,7 +1,7 @@
 {
   "name": "quick",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "quick — select text, press a hotkey, get an AI answer in a tiny overlay.",
   "type": "module",
   "scripts": {
