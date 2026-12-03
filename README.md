@@ -15,7 +15,9 @@ Select text anywhere, press a hotkey, and an AI answer streams into a small over
   - To make Anthropic the default again, move `#[default]` to `Anthropic` in `src-tauri/src/settings.rs` (enum `Provider`). Existing installs keep whatever they saved; switch them in settings.
 - **Two key modes:**
   - **Saját kulcs** (own key): your API key for the selected provider is stored in the OS keychain, and quick calls the provider directly without going through the backend.
-  - **Közös kulcs** (shared key): quick calls the `quick-proxy` Cloudflare Worker, which adds a shared key that is stored only on the server. An admin can switch this key off remotely (the kill switch).
+  - **Közös kulcs** (shared key): quick calls the `quick-proxy` Cloudflare Worker, which adds a shared key that is stored only on the server.
+    - The admin can store **two** shared keys, a **Claude (Anthropic)** key and an **OpenAI-compatible** key (e.g. Gemini), and picks which provider is **active** on the Admin tab. Shared requests use the active provider's key and the model set there.
+    - If the active provider has no key, shared access is off. The kill switch deletes both keys.
 - Runs in the system tray / menu bar and starts hidden there.
 
 It is a normal, visible user-space app built with Tauri v2 (Rust + TypeScript).
@@ -120,7 +122,7 @@ quick/
 ### How the request is routed
 
 1. If you have saved your own API key for the selected provider, the request goes to `{baseUrl}/chat/completions` (OpenAI-compatible) or `https://api.anthropic.com/v1/messages` (Anthropic) with your key. The backend is not contacted at all.
-2. Otherwise the request goes to `{BACKEND_URL}/chat` and the Worker adds the shared key from KV. The Worker speaks OpenAI-compatible only (default: Gemini). When Anthropic is selected but there's no own key, the model name isn't forwarded and the Worker uses its `DEFAULT_MODEL`.
+2. Otherwise the request goes to `{BACKEND_URL}/chat`. The Worker uses the **active shared provider** the admin selected: it calls either the OpenAI-compatible endpoint or Anthropic's Messages API with that provider's key from KV, using the model the admin set. The app always gets back the same OpenAI-style stream (the Worker translates Claude's), so the app's own provider setting doesn't matter in shared mode.
    If the admin has deleted that key, the Worker returns `403 {"error":"shared_disabled"}` and the overlay shows:
    *"A közös hozzáférés ki van kapcsolva — adj meg saját API-kulcsot a beállításokban."*
 
@@ -216,7 +218,11 @@ npx wrangler secret put ADMIN_PASSWORD
 npx wrangler deploy
 ```
 
-Then put the printed Worker URL into the app (see *Point the app at your backend* above). In quick, open **Settings → Admin**, log in as `admin` and save the shared key. The Worker currently forwards to **Gemini** (OpenAI-compatible), so the shared key must be a Gemini API key. **Közös kulcs törlése / kikapcsolása** is the kill switch.
+Then put the printed Worker URL into the app (see *Point the app at your backend* above). In quick, open **Settings → Admin** and log in as `admin`. There you can:
+
+- paste a **Claude (Anthropic)** key and/or an **OpenAI-compatible** key (e.g. Gemini), each with its model (and base URL for OpenAI-compatible), and click *Mentés*
+- choose the **active** provider with the switch at the top; shared requests use that one
+- delete a single key with *Kulcs törlése*, or everything with **Közös kulcsok törlése / kikapcsolása** (the kill switch)
 
 ---
 

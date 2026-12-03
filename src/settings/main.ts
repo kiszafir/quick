@@ -2,7 +2,7 @@
 
 import "./settings.css";
 import { listen } from "@tauri-apps/api/event";
-import { api, MODE_LABELS, toAppError, type Corner, type Mode, type Provider, type ProviderInfo, type Settings } from "../shared/api";
+import { api, MODE_LABELS, toAppError, type AdminStatus, type Corner, type Mode, type Provider, type ProviderInfo, type Settings } from "../shared/api";
 import { displayAccelerator, normalizeTyped, recordFromEvent } from "./hotkey";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -51,8 +51,7 @@ const el = {
   adminPanel: $("admin-panel"),
   adminStatus: $("admin-status"),
   adminRefresh: $<HTMLButtonElement>("admin-refresh"),
-  sharedKey: $<HTMLInputElement>("shared-key"),
-  setShared: $<HTMLButtonElement>("set-shared"),
+  sharedProvider: $("shared-provider"),
   deleteShared: $<HTMLButtonElement>("delete-shared"),
   deleteConfirm: $("delete-confirm"),
   deleteYes: $<HTMLButtonElement>("delete-yes"),
@@ -407,9 +406,54 @@ async function refreshMode() {
 
 // ---- Admin --------------------------------------------------------------------------------
 
-function showAdminStatus(hasSharedKey: boolean) {
-  el.adminStatus.textContent = hasSharedKey ? "● Közös kulcs beállítva (aktív)" : "○ Nincs közös kulcs (kikapcsolva)";
-  el.adminStatus.className = `status-line ${hasSharedKey ? "on" : "off"}`;
+const PROVIDER_NAME: Record<Provider, string> = {
+  "openai-compatible": "OpenAI-kompatibilis",
+  anthropic: "Claude (Anthropic)",
+};
+
+/** The two provider cards on the Admin tab. */
+const cards = {
+  anthropic: {
+    card: $("card-anthropic"), state: $("akey-state"), key: $<HTMLInputElement>("akey"),
+    model: $<HTMLInputElement>("amodel"), base: null as HTMLInputElement | null,
+    save: $<HTMLButtonElement>("asave"), del: $<HTMLButtonElement>("akey-del"), result: $("aresult"),
+  },
+  "openai-compatible": {
+    card: $("card-openai"), state: $("okey-state"), key: $<HTMLInputElement>("okey"),
+    model: $<HTMLInputElement>("omodel"), base: $<HTMLInputElement>("obase") as HTMLInputElement | null,
+    save: $<HTMLButtonElement>("osave"), del: $<HTMLButtonElement>("okey-del"), result: $("oresult"),
+  },
+} satisfies Record<Provider, unknown>;
+
+let adminStatus: AdminStatus | null = null;
+
+/** Render the whole Admin panel from the server's (or merged) status. */
+function showAdminStatus(status: AdminStatus, fillFields = true) {
+  adminStatus = status;
+  el.sharedProvider.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.value === status.provider),
+  );
+  const active = PROVIDER_NAME[status.provider];
+  el.adminStatus.textContent = status.hasSharedKey
+    ? `● Működik — ${active} kulccsal`
+    : `○ Kikapcsolva — az aktív szolgáltatóhoz (${active}) nincs kulcs`;
+  el.adminStatus.className = `status-line ${status.hasSharedKey ? "on" : "off"}`;
+
+  (Object.keys(cards) as Provider[]).forEach((p) => {
+    const c = cards[p];
+    const hasKey = status.keys?.[p] ?? false;
+    const isActive = status.provider === p;
+    c.card.classList.toggle("is-active", isActive);
+    (c.card.querySelector(".active-tag") as HTMLElement).hidden = !isActive;
+    c.state.textContent = hasKey ? "● Kulcs elmentve a szerveren" : "○ Nincs kulcs";
+    c.state.className = `status-line ${hasKey ? "on" : "off"}`;
+    c.key.placeholder = hasKey ? "•••••••• (elmentve) — új kulccsal felülírható" : p === "anthropic" ? "sk-ant-…" : "AIza… / sk-…";
+    c.del.disabled = !hasKey;
+    if (fillFields) {
+      c.model.value = p === "anthropic" ? status.anthropicModel : status.openaiModel;
+      if (c.base) c.base.value = status.openaiBaseUrl;
+    }
+  });
 }
 
 function setAdminLoggedIn(loggedIn: boolean) {
@@ -433,7 +477,7 @@ async function refreshAdmin() {
   setAdminLoggedIn(loggedIn);
   if (!loggedIn) return;
   try {
-    showAdminStatus((await api.adminStatus()).hasSharedKey);
+    showAdminStatus(await api.adminStatus());
   } catch (e) {
     handleAdminError(e);
   }
@@ -448,7 +492,7 @@ el.loginForm.addEventListener("submit", (e) => {
       el.adminPass.value = "";
       setResult(el.loginResult, "");
       setAdminLoggedIn(true);
-      showAdminStatus(status.hasSharedKey);
+      showAdminStatus(status);
       setResult(el.adminResult, "");
     } catch (err) {
       setResult(el.loginResult, toAppError(err).message, "err");
@@ -458,19 +502,83 @@ el.loginForm.addEventListener("submit", (e) => {
 
 el.adminRefresh.addEventListener("click", () => busy(el.adminRefresh, refreshAdmin));
 
-el.setShared.addEventListener("click", () =>
-  busy(el.setShared, async () => {
-    try {
-      const status = await api.adminSetKey(el.sharedKey.value);
-      el.sharedKey.value = "";
-      showAdminStatus(status.hasSharedKey);
-      setResult(el.adminResult, "Közös kulcs elmentve a szerveren.", "ok");
-      refreshMode();
-    } catch (e) {
-      handleAdminError(e);
-    }
-  }),
-);
+// Switch the active shared provider (takes effect immediately).
+el.sharedProvider.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest("button");
+  if (!btn || btn.dataset.value === adminStatus?.provider) return;
+  const provider = btn.dataset.value as Provider;
+  setResult(el.adminResult, "Váltás…");
+  try {
+    const status = await api.adminSetConfig({ provider });
+    showAdminStatus(status, false);
+    setResult(
+      el.adminResult,
+      status.hasSharedKey
+        ? `Aktív szolgáltató: ${PROVIDER_NAME[provider]}.`
+        : `Aktív szolgáltató: ${PROVIDER_NAME[provider]} — de ehhez még nincs kulcs, így a közös hozzáférés ki van kapcsolva.`,
+      status.hasSharedKey ? "ok" : "err",
+    );
+    refreshMode();
+  } catch (err) {
+    handleAdminError(err);
+  }
+});
+
+// Per-provider card: "Mentés" stores the key (if one was typed) and the
+// model / base URL; "Kulcs törlése" removes just that provider's key.
+(Object.keys(cards) as Provider[]).forEach((p) => {
+  const c = cards[p];
+  c.save.addEventListener("click", () =>
+    busy(c.save, async () => {
+      setResult(c.result, "Mentés…");
+      try {
+        const saved: string[] = [];
+        let status: AdminStatus | null = null;
+        const model = c.model.value.trim();
+        const config: Parameters<typeof api.adminSetConfig>[0] = {};
+        if (p === "anthropic") {
+          if (model && model !== adminStatus?.anthropicModel) config.anthropicModel = model;
+        } else {
+          if (model && model !== adminStatus?.openaiModel) config.openaiModel = model;
+          const base = c.base!.value.trim().replace(/\/+$/, "");
+          if (base && base !== adminStatus?.openaiBaseUrl) config.openaiBaseUrl = base;
+        }
+        if (Object.keys(config).length) {
+          status = await api.adminSetConfig(config);
+          saved.push("beállítások");
+        }
+        if (c.key.value.trim()) {
+          status = await api.adminSetKey(p, c.key.value);
+          c.key.value = "";
+          saved.push("kulcs");
+        }
+        if (!status) {
+          setResult(c.result, "Nincs változás — írj be kulcsot, vagy módosíts egy mezőt.");
+          return;
+        }
+        showAdminStatus(status);
+        setResult(c.result, `Elmentve a szerveren (${saved.join(" + ")}).`, "ok");
+        refreshMode();
+      } catch (err) {
+        const e = toAppError(err);
+        if (e.kind === "admin_auth") handleAdminError(err);
+        else setResult(c.result, e.message, "err");
+      }
+    }),
+  );
+  c.del.addEventListener("click", () =>
+    busy(c.del, async () => {
+      try {
+        const status = await api.adminDeleteKey(p);
+        showAdminStatus(status, false);
+        setResult(c.result, `${PROVIDER_NAME[p]} kulcs törölve.`, "ok");
+        refreshMode();
+      } catch (err) {
+        handleAdminError(err);
+      }
+    }),
+  );
+});
 
 // Kill switch with an in-page confirmation. (window.confirm() can't be
 // used: Tauri's WKWebView doesn't implement it and silently returns false,
@@ -493,8 +601,8 @@ el.deleteYes.addEventListener("click", () =>
     setResult(el.adminResult, "Törlés…");
     try {
       const status = await api.adminDeleteKey();
-      showAdminStatus(status.hasSharedKey);
-      setResult(el.adminResult, "Közös kulcs törölve — a közös hozzáférés kikapcsolva.", "ok");
+      showAdminStatus(status, false);
+      setResult(el.adminResult, "Minden közös kulcs törölve — a közös hozzáférés kikapcsolva.", "ok");
       refreshMode();
     } catch (e) {
       handleAdminError(e);

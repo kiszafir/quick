@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult, ErrorKind};
+use crate::settings::Provider;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -38,10 +39,42 @@ pub async fn shared_status(http: &reqwest::Client, backend_url: &str) -> SharedS
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Which shared keys are stored on the server (never the keys themselves).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyFlags {
+    #[serde(rename = "openai-compatible")]
+    pub openai_compatible: bool,
+    pub anthropic: bool,
+}
+
+impl KeyFlags {
+    pub fn get(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::OpenaiCompatible => self.openai_compatible,
+            Provider::Anthropic => self.anthropic,
+        }
+    }
+    pub fn set(&mut self, provider: Provider, value: bool) {
+        match provider {
+            Provider::OpenaiCompatible => self.openai_compatible = value,
+            Provider::Anthropic => self.anthropic = value,
+        }
+    }
+}
+
+/// Shared-access state shown on the Admin tab.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AdminStatus {
+    /// Shared access works right now (the ACTIVE provider has a key).
     pub has_shared_key: bool,
+    /// The active provider for shared requests.
+    pub provider: Provider,
+    pub keys: KeyFlags,
+    pub openai_base_url: String,
+    pub openai_model: String,
+    pub anthropic_model: String,
 }
 
 pub async fn admin_login(http: &reqwest::Client, backend_url: &str, username: &str, password: &str) -> AppResult<String> {
@@ -75,23 +108,42 @@ pub async fn admin_status(http: &reqwest::Client, backend_url: &str, token: &str
     check(resp).await?.json::<AdminStatus>().await.map_err(|_| AppError::backend_down())
 }
 
-pub async fn admin_set_key(http: &reqwest::Client, backend_url: &str, token: &str, key: &str) -> AppResult<()> {
+fn provider_id(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenaiCompatible => "openai-compatible",
+        Provider::Anthropic => "anthropic",
+    }
+}
+
+/// Store the shared key for one provider.
+pub async fn admin_set_key(http: &reqwest::Client, backend_url: &str, token: &str, provider: Provider, key: &str) -> AppResult<()> {
     let resp = http
         .put(format!("{backend_url}/admin/key"))
         .bearer_auth(token)
-        .json(&serde_json::json!({ "key": key }))
+        .json(&serde_json::json!({ "key": key, "provider": provider_id(provider) }))
         .send()
         .await?;
     check(resp).await.map(|_| ())
 }
 
-pub async fn admin_delete_key(http: &reqwest::Client, backend_url: &str, token: &str) -> AppResult<()> {
+/// Change the active provider / base URL / models (only the given fields).
+pub async fn admin_set_config(http: &reqwest::Client, backend_url: &str, token: &str, config: &Value) -> AppResult<()> {
     let resp = http
-        .delete(format!("{backend_url}/admin/key"))
+        .put(format!("{backend_url}/admin/config"))
         .bearer_auth(token)
+        .json(config)
         .send()
         .await?;
     check(resp).await.map(|_| ())
+}
+
+/// Delete one provider's shared key, or ALL of them (`None` = kill switch).
+pub async fn admin_delete_key(http: &reqwest::Client, backend_url: &str, token: &str, provider: Option<Provider>) -> AppResult<()> {
+    let mut req = http.delete(format!("{backend_url}/admin/key")).bearer_auth(token);
+    if let Some(p) = provider {
+        req = req.query(&[("provider", provider_id(p))]);
+    }
+    check(req.send().await?).await.map(|_| ())
 }
 
 /// Best effort: deletes the session from KV so the token stops working now.

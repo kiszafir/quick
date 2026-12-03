@@ -126,6 +126,7 @@ pub fn run() {
             commands::admin_is_logged_in,
             commands::admin_status,
             commands::admin_set_key,
+            commands::admin_set_config,
             commands::admin_delete_key,
             commands::debug_log,
         ])

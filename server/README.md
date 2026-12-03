@@ -6,7 +6,12 @@ This Worker lets quick users who have **no API key of their own** use a shared k
 - The admin password is a **Worker secret** (`ADMIN_PASSWORD`). The client never sees or checks it.
 - Users who have their own key never touch this Worker. The kill switch doesn't affect them.
 
-The Worker currently speaks the **OpenAI-compatible** dialect and points at **Gemini** (`gemini-3.8-flash`), so the shared key must be a **Gemini API key**.
+Two shared keys can be stored at the same time:
+
+- **OpenAI-compatible** (any `/chat/completions` API; default Gemini, `gemini-3.8-flash`)
+- **Claude (Anthropic)**, via the native Messages API (default `claude-opus-5-5`)
+
+The admin chooses which provider is **active**. `/chat` uses the active provider's key and the model saved for it. If the active provider has no key, shared access is off. Whichever provider answers, `/chat` returns an OpenAI-style SSE stream (Claude's stream is translated in the Worker), so every app version can read it.
 
 ---
 
@@ -43,9 +48,9 @@ You need Node.js 20+ and a free Cloudflare account. Run everything from this `se
    | Variable | Default | Meaning |
    |---|---|---|
    | `ADMIN_USERNAME` | `admin` | Admin login name |
-   | `PROVIDER_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | OpenAI-compatible endpoint the shared key is used with |
-   | `DEFAULT_MODEL` | `gemini-3.8-flash` | Used when the client sends no model, or one not in the allow-list |
-   | `ALLOWED_MODELS` | *(empty = any)* | Comma-separated allow-list for the shared key |
+   | `PROVIDER_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Default OpenAI-compatible endpoint |
+   | `DEFAULT_MODEL` | `gemini-3.8-flash` | Default OpenAI-compatible model |
+   | `ANTHROPIC_MODEL` | `claude-opus-5-5` | Default Claude model |
    | `CHAT_RATE_LIMIT` | `20` | `/chat` requests per minute per IP |
 
 5. **Deploy:**
@@ -58,7 +63,9 @@ You need Node.js 20+ and a free Cloudflare account. Run everything from this `se
 
 6. **Point the app at it.** Set `QUICK_BACKEND_URL` when building the app, or edit the fallback `BACKEND_URL` in `src-tauri/src/settings.rs`. For GitHub release builds, add it as an Actions variable. The root README has the details.
 
-7. **Set the shared key.** In quick, open **Settings → Admin**, log in as `admin`, paste the Gemini key and click *Közös kulcs mentése*.
+   The three provider values above are only defaults. Whatever the admin saves on the Admin tab (active provider, base URL, models) is stored in KV and wins.
+
+7. **Set the shared key(s).** In quick, open **Settings → Admin** and log in as `admin`. Paste a Claude key and/or an OpenAI-compatible key into its card and click *Mentés*, then pick the **active** provider at the top.
 
 To check it, the status endpoint should return `{"shared":true}`:
 
@@ -70,11 +77,15 @@ curl https://quick-proxy.<your-subdomain>.workers.dev/status
 
 Use either of these:
 
-- **In the app:** Settings → Admin → **Közös kulcs törlése / kikapcsolása**
-- **From a terminal:**
+- **In the app:** Settings → Admin → **Közös kulcsok törlése / kikapcsolása** (deletes both keys)
+- **From a terminal** (run for each key that is set):
 
   ```bash
   npx wrangler kv key delete master_api_key --binding QUICK_KV --remote
+  ```
+
+  ```bash
+  npx wrangler kv key delete master_api_key_anthropic --binding QUICK_KV --remote
   ```
 
 From then on `/chat` returns `403 {"error":"shared_disabled"}`. The app shows *"A közös hozzáférés ki van kapcsolva — adj meg saját API-kulcsot a beállításokban."* and its status chip reads *Közös kulcs kikapcsolva*.
@@ -89,19 +100,22 @@ Run `npx wrangler secret put ADMIN_PASSWORD` again. Existing sessions stay valid
 
 | Method & path | Auth | Request | Response |
 |---|---|---|---|
-| `GET /status` | — | — | `{ shared: boolean }` |
-| `POST /chat` | — | `{ messages, model? }` (OpenAI chat format) | SSE stream (`text/event-stream`). `403 {error:"shared_disabled"}` if no shared key; `429` if rate-limited; `413` if the body is over 64 KB |
+| `GET /status` | — | — | `{ shared: boolean, provider }` |
+| `POST /chat` | — | `{ messages }` (OpenAI chat format; a `model` field is ignored, the admin sets the model) | OpenAI-style SSE stream (`text/event-stream`). `403 {error:"shared_disabled"}` if no shared key; `429` if rate-limited; `413` if the body is over 64 KB |
 | `POST /admin/login` | — | `{ username, password }` | `{ token, expiresIn: 1800 }`. `401` on bad credentials; `429` after 5 attempts/min/IP |
 | `POST /admin/logout` | Bearer | — | `{ ok: true }` (deletes the session) |
-| `GET /admin/status` | Bearer | — | `{ hasSharedKey: boolean }` |
-| `PUT /admin/key` | Bearer | `{ key }` | `{ ok: true }`; stores `master_api_key` |
-| `DELETE /admin/key` | Bearer | — | `{ ok: true }`; deletes `master_api_key` (kill switch) |
+| `GET /admin/status` | Bearer | — | `{ hasSharedKey, provider, keys: { "openai-compatible", anthropic }, openaiBaseUrl, openaiModel, anthropicModel }`. `hasSharedKey` is true when the active provider has a key |
+| `PUT /admin/key` | Bearer | `{ key, provider? }` (`provider`: `"anthropic"` or `"openai-compatible"`, the default) | the new status; stores that provider's key |
+| `PUT /admin/config` | Bearer | any of `{ provider, openaiBaseUrl, openaiModel, anthropicModel }` | the new status; `provider` sets the active one. The base URL must be `https://` |
+| `DELETE /admin/key` | Bearer | optional `?provider=…` | the new status; deletes that provider's key, or **all keys** without the parameter (kill switch) |
 
 ### KV layout
 
 | Key | Value | Lifetime |
 |---|---|---|
-| `master_api_key` | the shared provider key | until deleted |
+| `master_api_key` | the shared OpenAI-compatible key | until deleted |
+| `master_api_key_anthropic` | the shared Claude (Anthropic) key | until deleted |
+| `shared_config` | JSON: active provider, base URL, models | until changed |
 | `session:<sha256(token)>` | `{ sub, createdAt }` | 30 min (KV TTL) |
 | `rl:<chat\|login>:<ip>:<minute>` | request counter | 2 min (KV TTL) |
 

@@ -198,17 +198,69 @@
             <div class="group">
               <div class="row">
                 <div class="row-text">
-                  <label>Közös kulcs állapota</label>
+                  <label>Aktív közös szolgáltató</label>
+                  <span class="help">A saját kulcs nélküli felhasználók kérései ennek a kulcsával mennek. Csak akkor működik, ha ehhez be van téve kulcs.</span>
+                </div>
+                <div class="segmented" id="shared-provider">
+                  <button type="button" data-value="openai-compatible">OpenAI-kompatibilis</button>
+                  <button type="button" data-value="anthropic">Claude (Anthropic)</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <label>Közös hozzáférés állapota</label>
                   <span id="admin-status" class="status-line">…</span>
                 </div>
                 <button id="admin-refresh" class="btn ghost" type="button">Frissítés</button>
               </div>
-              <div class="stack">
-                <label for="shared-key">Új közös kulcs</label>
-                <div class="key-row">
-                  <input id="shared-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" />
-                  <button id="set-shared" class="btn primary" type="button">Közös kulcs mentése</button>
+            </div>
+
+            <!-- One card per provider: both keys can be stored at the same time. -->
+            <div class="group provider-card" id="card-anthropic">
+              <div class="row">
+                <div class="row-text">
+                  <label>Claude (Anthropic) közös kulcs <span class="active-tag" hidden>aktív</span></label>
+                  <span id="akey-state" class="status-line">…</span>
                 </div>
+                <button id="akey-del" class="btn ghost danger-text" type="button">Kulcs törlése</button>
+              </div>
+              <div class="stack">
+                <label for="akey">Claude API-kulcs</label>
+                <input id="akey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" />
+              </div>
+              <div class="stack">
+                <label for="amodel">Modell</label>
+                <input id="amodel" type="text" spellcheck="false" placeholder="claude-opus-5-5" />
+              </div>
+              <div class="test-row">
+                <button id="asave" class="btn primary" type="button">Mentés</button>
+                <span id="aresult" class="result"></span>
+              </div>
+            </div>
+
+            <div class="group provider-card" id="card-openai">
+              <div class="row">
+                <div class="row-text">
+                  <label>OpenAI-kompatibilis közös kulcs (pl. Gemini) <span class="active-tag" hidden>aktív</span></label>
+                  <span id="okey-state" class="status-line">…</span>
+                </div>
+                <button id="okey-del" class="btn ghost danger-text" type="button">Kulcs törlése</button>
+              </div>
+              <div class="stack">
+                <label for="okey">API-kulcs</label>
+                <input id="okey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza… / sk-…" />
+              </div>
+              <div class="stack">
+                <label for="obase">Alap-URL</label>
+                <input id="obase" type="url" spellcheck="false" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" />
+              </div>
+              <div class="stack">
+                <label for="omodel">Modell</label>
+                <input id="omodel" type="text" spellcheck="false" placeholder="gemini-3.8-flash" />
+              </div>
+              <div class="test-row">
+                <button id="osave" class="btn primary" type="button">Mentés</button>
+                <span id="oresult" class="result"></span>
               </div>
             </div>
 
@@ -216,9 +268,9 @@
               <div class="row">
                 <div class="row-text">
                   <label>Vészkapcsoló</label>
-                  <span class="help">Azonnal letiltja a közös kulcsot minden felhasználónál.</span>
+                  <span class="help">Mindkét közös kulcsot törli, és azonnal letiltja a közös hozzáférést minden felhasználónál.</span>
                 </div>
-                <button id="delete-shared" class="btn danger" type="button">Közös kulcs törlése / kikapcsolása</button>
+                <button id="delete-shared" class="btn danger" type="button">Közös kulcsok törlése / kikapcsolása</button>
               </div>
               <!-- In-page confirmation: Tauri's webview doesn't show window.confirm(). -->
               <div id="delete-confirm" class="confirm-row" hidden>

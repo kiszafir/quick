@@ -157,8 +157,7 @@ pub async fn get_mode(app: AppHandle) -> String {
     if secrets::has_api_key(state.settings().provider) {
         return "own".into();
     }
-    let pinned = AppState::lock(&state.shared_status_pinned_until).is_some_and(|until| std::time::Instant::now() < until);
-    let status = if pinned {
+    let status = if shared_status_pinned(&state) {
         *AppState::lock(&state.shared_status)
     } else {
         let fresh = backend::shared_status(&state.http, &backend_url()).await;
@@ -210,7 +209,7 @@ pub async fn test_connection(app: AppHandle) -> TestReport {
         }
     };
     let url = ai::request_url(&resolved.route);
-    let model = resolved.model.clone().unwrap_or_else(|| "(szerver alapértelmezett)".into());
+    let model = resolved.model.clone().unwrap_or_else(|| "(a szerveren beállított)".into());
     let mode = if resolved.shared { "shared" } else { "own" };
     let ping = [ai::Message { role: "user", content: "Reply with exactly: ok".into() }];
 
@@ -302,13 +301,16 @@ pub async fn admin_login(app: AppHandle, username: String, password: String) -> 
     let state = app.state::<AppState>();
     let token = backend::admin_login(&state.http, &backend_url(), username.trim(), &password).await?;
     *AppState::lock(&state.admin_token) = Some(token.clone());
-    backend::admin_status(&state.http, &backend_url(), &token).await
+    let status = backend::admin_status(&state.http, &backend_url(), &token).await?;
+    *AppState::lock(&state.admin_status) = Some(status.clone());
+    Ok(status)
 }
 
 #[tauri::command]
 pub async fn admin_logout(app: AppHandle) {
     let state = app.state::<AppState>();
     let token = AppState::lock(&state.admin_token).take();
+    *AppState::lock(&state.admin_status) = None;
     if let Some(token) = token {
         backend::admin_logout(&state.http, &backend_url(), &token).await;
     }
@@ -319,51 +321,130 @@ pub fn admin_is_logged_in(state: State<'_, AppState>) -> bool {
     AppState::lock(&state.admin_token).is_some()
 }
 
+fn shared_status_pinned(state: &AppState) -> bool {
+    AppState::lock(&state.shared_status_pinned_until).is_some_and(|until| std::time::Instant::now() < until)
+}
+
 #[tauri::command]
 pub async fn admin_status(app: AppHandle) -> AppResult<AdminStatus> {
     let state = app.state::<AppState>();
     let token = admin_token(&state)?;
+    // Right after an admin change the server may still serve old values.
+    if shared_status_pinned(&state) {
+        if let Some(cached) = AppState::lock(&state.admin_status).clone() {
+            return Ok(cached);
+        }
+    }
     let r = backend::admin_status(&state.http, &backend_url(), &token).await;
-    forget_on_auth_error(&state, r)
+    let status = forget_on_auth_error(&state, r)?;
+    *AppState::lock(&state.admin_status) = Some(status.clone());
+    Ok(status)
 }
 
+/// The server confirmed a change: apply it to the cached admin status
+/// (instead of re-reading, KV can lag ~1 min), recompute whether shared
+/// access is on, and trust that for 90 s.
+fn apply_admin_change(app: &AppHandle, change: impl FnOnce(&mut AdminStatus)) -> AdminStatus {
+    let state = app.state::<AppState>();
+    let status = {
+        let mut guard = AppState::lock(&state.admin_status);
+        let status = guard.get_or_insert_with(AdminStatus::default);
+        change(status);
+        status.has_shared_key = status.keys.get(status.provider);
+        status.clone()
+    };
+    *AppState::lock(&state.shared_status_pinned_until) =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(90));
+    workflow::set_shared_status(
+        app,
+        if status.has_shared_key { SharedStatus::Enabled } else { SharedStatus::Disabled },
+    );
+    status
+}
+
+/// Store the shared key for `provider` (Anthropic or OpenAI-compatible).
 #[tauri::command]
-pub async fn admin_set_key(app: AppHandle, key: String) -> AppResult<AdminStatus> {
+pub async fn admin_set_key(app: AppHandle, provider: Provider, key: String) -> AppResult<AdminStatus> {
     let key = key.trim().to_string();
     if key.is_empty() {
         return Err(AppError::invalid("A közös kulcs nem lehet üres."));
     }
     let state = app.state::<AppState>();
     let token = admin_token(&state)?;
-    let r = backend::admin_set_key(&state.http, &backend_url(), &token, &key).await;
+    let r = backend::admin_set_key(&state.http, &backend_url(), &token, provider, &key).await;
     forget_on_auth_error(&state, r)?;
-    ai::log!("admin: shared key saved on the server");
-    pin_shared_status(&app, SharedStatus::Enabled);
-    // The server confirmed the write; don't re-read (KV can lag ~1 min).
-    Ok(AdminStatus { has_shared_key: true })
+    ai::log!("admin: shared {provider:?} key saved on the server");
+    Ok(apply_admin_change(&app, |s| s.keys.set(provider, true)))
 }
 
+/// Change the active shared provider and/or its base URL / models.
 #[tauri::command]
-pub async fn admin_delete_key(app: AppHandle) -> AppResult<AdminStatus> {
+pub async fn admin_set_config(
+    app: AppHandle,
+    provider: Option<Provider>,
+    openai_base_url: Option<String>,
+    openai_model: Option<String>,
+    anthropic_model: Option<String>,
+) -> AppResult<AdminStatus> {
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let (openai_base_url, openai_model, anthropic_model) = (clean(openai_base_url), clean(openai_model), clean(anthropic_model));
+    if let Some(url) = &openai_base_url {
+        if !url.starts_with("https://") && !url.starts_with("http://localhost") && !url.starts_with("http://127.0.0.1") {
+            return Err(AppError::invalid("Az alap-URL-nek https://-sel kell kezdődnie."));
+        }
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(p) = provider {
+        body.insert("provider".into(), serde_json::to_value(p).unwrap_or_default());
+    }
+    for (name, value) in [("openaiBaseUrl", &openai_base_url), ("openaiModel", &openai_model), ("anthropicModel", &anthropic_model)] {
+        if let Some(v) = value {
+            body.insert(name.into(), serde_json::Value::String(v.clone()));
+        }
+    }
+    if body.is_empty() {
+        return Err(AppError::invalid("Nincs mit menteni."));
+    }
     let state = app.state::<AppState>();
     let token = admin_token(&state)?;
-    let r = backend::admin_delete_key(&state.http, &backend_url(), &token).await;
+    let r = backend::admin_set_config(&state.http, &backend_url(), &token, &serde_json::Value::Object(body)).await;
+    forget_on_auth_error(&state, r)?;
+    ai::log!("admin: shared config saved (active provider: {:?})", provider);
+    Ok(apply_admin_change(&app, |s| {
+        if let Some(p) = provider {
+            s.provider = p;
+        }
+        if let Some(v) = openai_base_url {
+            s.openai_base_url = v.trim_end_matches('/').to_string();
+        }
+        if let Some(v) = openai_model {
+            s.openai_model = v;
+        }
+        if let Some(v) = anthropic_model {
+            s.anthropic_model = v;
+        }
+    }))
+}
+
+/// Delete one provider's shared key, or all of them when `provider` is
+/// omitted (the kill switch).
+#[tauri::command]
+pub async fn admin_delete_key(app: AppHandle, provider: Option<Provider>) -> AppResult<AdminStatus> {
+    let state = app.state::<AppState>();
+    let token = admin_token(&state)?;
+    let r = backend::admin_delete_key(&state.http, &backend_url(), &token, provider).await;
     if let Err(e) = &r {
         ai::log!("✗ admin: deleting the shared key failed: {}", e.message);
     }
     forget_on_auth_error(&state, r)?;
-    ai::log!("admin: shared key deleted on the server (kill switch)");
-    pin_shared_status(&app, SharedStatus::Disabled);
-    // The server confirmed the delete; don't re-read (KV can lag ~1 min).
-    Ok(AdminStatus { has_shared_key: false })
-}
-
-/// Record an admin-made change and trust it for 90 s (see `AppState`).
-fn pin_shared_status(app: &AppHandle, status: SharedStatus) {
-    let state = app.state::<AppState>();
-    *AppState::lock(&state.shared_status_pinned_until) =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(90));
-    workflow::set_shared_status(app, status);
+    match provider {
+        Some(p) => ai::log!("admin: shared {p:?} key deleted on the server"),
+        None => ai::log!("admin: ALL shared keys deleted on the server (kill switch)"),
+    }
+    Ok(apply_admin_change(&app, |s| match provider {
+        Some(p) => s.keys.set(p, false),
+        None => s.keys = Default::default(),
+    }))
 }
 
 /// Debug builds only: lets the automated UI self-test report to the terminal.

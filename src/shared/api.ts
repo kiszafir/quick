@@ -42,8 +42,16 @@ export interface OverlayConfig {
   autoDismissSecs: number;
 }
 
+/** Shared-access state on the server (never contains a key). */
 export interface AdminStatus {
+  /** Shared access works right now: the active provider has a key. */
   hasSharedKey: boolean;
+  /** The active provider for shared requests. */
+  provider: Provider;
+  keys: Record<Provider, boolean>;
+  openaiBaseUrl: string;
+  openaiModel: string;
+  anthropicModel: string;
 }
 
 /** Payload of the `overlay:start` event. */
@@ -112,8 +120,11 @@ export const api = {
   adminLogout: () => invoke<void>("admin_logout"),
   adminIsLoggedIn: () => invoke<boolean>("admin_is_logged_in"),
   adminStatus: () => invoke<AdminStatus>("admin_status"),
-  adminSetKey: (key: string) => invoke<AdminStatus>("admin_set_key", { key }),
-  adminDeleteKey: () => invoke<AdminStatus>("admin_delete_key"),
+  adminSetKey: (provider: Provider, key: string) => invoke<AdminStatus>("admin_set_key", { provider, key }),
+  adminSetConfig: (config: { provider?: Provider; openaiBaseUrl?: string; openaiModel?: string; anthropicModel?: string }) =>
+    invoke<AdminStatus>("admin_set_config", config),
+  /** Without `provider`: delete ALL shared keys (kill switch). */
+  adminDeleteKey: (provider?: Provider) => invoke<AdminStatus>("admin_delete_key", { provider: provider ?? null }),
 };
 
 export const MODE_LABELS: Record<Mode, string> = {

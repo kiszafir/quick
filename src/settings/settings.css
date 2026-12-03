@@ -329,6 +329,21 @@ textarea:focus {
 .danger-text {
   color: var(--danger);
 }
+.active-tag {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+.provider-card.is-active {
+  border-color: rgba(22, 163, 74, 0.45);
+}
+#admin-panel .provider-card .test-row {
+  justify-content: flex-start;
+}
 .danger-zone {
   border-color: rgba(220, 38, 38, 0.3);
 }
@@ -369,6 +384,7 @@ textarea:focus {
   border-radius: 10px;
 }
 .segmented button {
+  white-space: nowrap;
   border: none;
   background: transparent;
   padding: 5px 12px;

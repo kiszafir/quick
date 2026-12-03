@@ -31,6 +31,9 @@ pub struct AppState {
     /// instead of re-reading it: Cloudflare KV may serve the old value for
     /// up to a minute, which would make the UI claim the change failed.
     pub shared_status_pinned_until: Mutex<Option<std::time::Instant>>,
+    /// Last known admin view of the shared keys; admin changes are merged
+    /// into it locally (same KV-lag reason as above).
+    pub admin_status: Mutex<Option<crate::backend::AdminStatus>>,
 }
 
 impl AppState {
@@ -50,6 +53,7 @@ impl AppState {
             move_generation: AtomicU64::new(0),
             shared_status: Mutex::new(SharedStatus::Unknown),
             shared_status_pinned_until: Mutex::new(None),
+            admin_status: Mutex::new(None),
         }
     }
 

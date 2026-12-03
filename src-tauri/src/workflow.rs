@@ -55,8 +55,8 @@ pub fn resolve_route(settings: &Settings) -> AppResult<ResolvedRoute> {
             }
             Ok(ResolvedRoute {
                 route: Route::Shared { backend_url: BACKEND_URL.trim_end_matches('/').to_string() },
-                // The backend is OpenAI-compatible; don't forward Claude model names.
-                model: (settings.provider == Provider::OpenaiCompatible).then(|| settings.model.clone()),
+                // The admin chooses the shared provider and model on the server.
+                model: None,
                 shared: true,
             })
         }
