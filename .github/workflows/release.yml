@@ -80,6 +80,22 @@ jobs:
           fi
           echo "id=${ID}" >> "$GITHUB_OUTPUT"
 
+      - name: Attach the macOS quarantine-fix script
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          NAME=fix-quarantine-macos.sh
+          OLD=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+                  --jq ".[] | select(.name == \"${NAME}\") | .id")
+          [ -n "$OLD" ] && gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD}"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Content-Type: text/x-shellscript" \
+            --data-binary @scripts/${NAME} \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
+          echo "uploaded ${NAME}"
+
   # 2. macOS: build the .app, ad-hoc sign it, package the .dmg, upload.
   macos:
     needs: create-release

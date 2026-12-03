@@ -13,7 +13,17 @@
 
 ### macOS — read this first
 
-macOS may say **"quick" is damaged and can't be opened**. The file is **not** corrupted. This is Gatekeeper blocking a downloaded app that isn't notarized by Apple: quick is a free, unsigned app. It's only *ad-hoc* signed, not signed with a paid Apple Developer certificate. Run these commands in **Terminal** to clear the download quarantine.
+macOS may say **"quick" is damaged and can't be opened**. The file is **not** corrupted. This is Gatekeeper blocking a downloaded app that isn't notarized by Apple: quick is a free, unsigned app. It's only *ad-hoc* signed, not signed with a paid Apple Developer certificate. Clearing the download quarantine fixes it.
+
+**Easiest — karantén-feloldó szkript:** download **`fix-quarantine-macos.sh`** from the assets below, next to the `.dmg`, then run in **Terminal**:
+
+```
+bash ~/Downloads/fix-quarantine-macos.sh
+```
+
+It finds the right `.dmg` for your Mac in Downloads, clears the quarantine, installs quick into Applications, clears the app's quarantine and opens it. If quick is already in Applications, `bash ~/Downloads/fix-quarantine-macos.sh --app-only` only clears the app.
+
+**Or by hand:**
 
 **1. Before opening the disk image**, clear the quarantine on the download and open it:
 
@@ -51,6 +61,7 @@ Run `quick_{{VERSION}}_x64_en-US.msi` or `quick_{{VERSION}}_x64-setup.exe`. If S
 
 | Platform | File |
 |---|---|
+| macOS quarantine fix (optional) | `fix-quarantine-macos.sh` |
 | macOS, Apple Silicon | `quick_{{VERSION}}_aarch64.dmg` |
 | macOS, Intel | `quick_{{VERSION}}_x64.dmg` |
 | Windows (installer) | `quick_{{VERSION}}_x64-setup.exe` |

@@ -36,6 +36,26 @@ Download the installer for your computer from the repo's **Releases** page. File
 
 > **"quick is damaged and can't be opened"?** The file is **not** corrupted. This is macOS **Gatekeeper** blocking a downloaded app that isn't notarized by Apple. quick is free and isn't signed with a paid Apple Developer certificate (its releases are only *ad-hoc* signed). Downloads are marked as "quarantined", and clearing that mark fixes it.
 
+**Easiest — karantén-feloldó szkript:** every release also includes [`fix-quarantine-macos.sh`](scripts/fix-quarantine-macos.sh). Download it next to the `.dmg`, then run:
+
+```bash
+bash ~/Downloads/fix-quarantine-macos.sh
+```
+
+The script does the following:
+- finds the newest `quick_<version>_<arch>.dmg` for your Mac in Downloads (Apple Silicon: `aarch64`, Intel: `x64`)
+- clears its quarantine
+- installs quick into Applications, replacing an older copy and quitting quick first if it's running
+- clears the app's quarantine and opens quick
+
+Options:
+- `bash ~/Downloads/fix-quarantine-macos.sh /path/to/quick_<version>_<arch>.dmg` uses a specific file.
+- `… --app-only` only clears the quarantine of an already installed `/Applications/quick.app`.
+
+Run it with `bash …` as shown: that works even though the script itself was downloaded. It doesn't need an administrator password unless `/Applications` isn't writable for you.
+
+**Or by hand:**
+
 **1. Before opening the disk image**, run this in **Terminal**. The example is version 0.1.0 on Apple Silicon:
 
 ```bash
@@ -208,7 +228,7 @@ When you push a `v*` tag, `.github/workflows/release.yml` does three things:
 2. **Builds macOS (Apple Silicon + Intel).**
    - `npx tauri build --bundles app` builds `quick.app`.
    - [`scripts/package-macos.sh`](scripts/package-macos.sh) then **ad-hoc signs** it with `codesign --deep --force --sign -`, verifies the signature, and builds `quick_<version>_aarch64.dmg` / `quick_<version>_x64.dmg` from the signed app.
-   - The `.dmg` files are uploaded to the release.
+   - The `.dmg` files are uploaded to the release, together with `scripts/fix-quarantine-macos.sh`, the one-step quarantine fix for users.
 3. **Builds Windows** with `tauri-apps/tauri-action`, producing `quick_<version>_x64-setup.exe` and `quick_<version>_x64_en-US.msi`, uploaded to the same release.
 
 **About the macOS signing:** ad-hoc signing (`--sign -`) gives the app a valid code signature for free, with no Apple Developer account. It is **not notarization**:
