@@ -220,6 +220,14 @@
                 </div>
                 <button id="delete-shared" class="btn danger" type="button">Közös kulcs törlése / kikapcsolása</button>
               </div>
+              <!-- In-page confirmation: Tauri's webview doesn't show window.confirm(). -->
+              <div id="delete-confirm" class="confirm-row" hidden>
+                <span class="confirm-text">Biztosan törlöd? Minden felhasználónál azonnal kikapcsol a közös hozzáférés (a saját kulccsal rendelkezők zavartalanul dolgozhatnak tovább).</span>
+                <div class="inline">
+                  <button id="delete-yes" class="btn danger" type="button">Igen, törlöm</button>
+                  <button id="delete-no" class="btn ghost" type="button">Mégse</button>
+                </div>
+              </div>
             </div>
 
             <div class="test-row">

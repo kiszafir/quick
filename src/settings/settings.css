@@ -332,6 +332,17 @@ textarea:focus {
 .danger-zone {
   border-color: rgba(220, 38, 38, 0.3);
 }
+.confirm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+}
+.confirm-text {
+  font-size: 13px;
+  color: var(--danger);
+}
 
 /* Hotkey recorder */
 .hotkey {

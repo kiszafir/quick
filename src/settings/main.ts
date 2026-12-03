@@ -54,6 +54,9 @@ const el = {
   sharedKey: $<HTMLInputElement>("shared-key"),
   setShared: $<HTMLButtonElement>("set-shared"),
   deleteShared: $<HTMLButtonElement>("delete-shared"),
+  deleteConfirm: $("delete-confirm"),
+  deleteYes: $<HTMLButtonElement>("delete-yes"),
+  deleteNo: $<HTMLButtonElement>("delete-no"),
   adminResult: $("admin-result"),
   logout: $<HTMLButtonElement>("logout"),
 };
@@ -410,6 +413,7 @@ function showAdminStatus(hasSharedKey: boolean) {
 }
 
 function setAdminLoggedIn(loggedIn: boolean) {
+  if (!loggedIn) showDeleteConfirm(false);
   el.loginForm.hidden = loggedIn;
   el.adminPanel.hidden = !loggedIn;
 }
@@ -468,9 +472,25 @@ el.setShared.addEventListener("click", () =>
   }),
 );
 
-el.deleteShared.addEventListener("click", () =>
-  busy(el.deleteShared, async () => {
-    if (!confirm("Biztosan törlöd a közös kulcsot? Minden felhasználónál azonnal kikapcsol a közös hozzáférés.")) return;
+// Kill switch with an in-page confirmation. (window.confirm() can't be
+// used: Tauri's WKWebView doesn't implement it and silently returns false,
+// which made this button do nothing.)
+function showDeleteConfirm(show: boolean) {
+  el.deleteConfirm.hidden = !show;
+  el.deleteShared.disabled = show;
+}
+
+el.deleteShared.addEventListener("click", () => {
+  setResult(el.adminResult, "");
+  showDeleteConfirm(true);
+  el.deleteNo.focus();
+});
+
+el.deleteNo.addEventListener("click", () => showDeleteConfirm(false));
+
+el.deleteYes.addEventListener("click", () =>
+  busy(el.deleteYes, async () => {
+    setResult(el.adminResult, "Törlés…");
     try {
       const status = await api.adminDeleteKey();
       showAdminStatus(status.hasSharedKey);
@@ -478,6 +498,8 @@ el.deleteShared.addEventListener("click", () =>
       refreshMode();
     } catch (e) {
       handleAdminError(e);
+    } finally {
+      showDeleteConfirm(false);
     }
   }),
 );
