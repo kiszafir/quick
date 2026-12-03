@@ -67,34 +67,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Draft releases aren't found by tag lookups, so search the list.
-          ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
-                 --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
-          if [ -z "$ID" ]; then
+          # `gh release view <tag>` also finds draft releases.
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
+          else
             gh release create "${GITHUB_REF_NAME}" --draft --verify-tag \
               --title "quick ${GITHUB_REF_NAME}" --notes-file notes.md
-            ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
-                   --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
-          else
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${ID}" -F body=@notes.md >/dev/null
+          fi
+          # A new draft can take a moment to become visible: retry.
+          ID=""
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            ID=$(gh release view "${GITHUB_REF_NAME}" --json databaseId --jq .databaseId 2>/dev/null || true)
+            if [ -n "$ID" ]; then break; fi
+            sleep 3
+          done
+          if [ -z "$ID" ]; then
+            echo "::error::Could not find the draft release for ${GITHUB_REF_NAME}"
+            exit 1
           fi
           echo "id=${ID}" >> "$GITHUB_OUTPUT"
 
       - name: Attach the macOS quarantine-fix script
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ steps.release.outputs.id }}
-        run: |
-          NAME=fix-quarantine-macos.sh
-          OLD=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
-                  --jq ".[] | select(.name == \"${NAME}\") | .id")
-          [ -n "$OLD" ] && gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD}"
-          curl --fail --silent --show-error \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Content-Type: text/x-shellscript" \
-            --data-binary @scripts/${NAME} \
-            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
-          echo "uploaded ${NAME}"
+        run: gh release upload "${GITHUB_REF_NAME}" scripts/fix-quarantine-macos.sh --clobber
 
   # 2. macOS: build the .app, ad-hoc sign it, package the .dmg, upload.
   macos:
@@ -133,21 +129,7 @@ jobs:
       - name: Upload the .dmg to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
-        run: |
-          for FILE in dist-macos/*.dmg; do
-            NAME=$(basename "$FILE")
-            # Replace an asset of the same name (re-runs).
-            OLD=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
-                    --jq ".[] | select(.name == \"${NAME}\") | .id")
-            [ -n "$OLD" ] && gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD}"
-            curl --fail --silent --show-error \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary @"$FILE" \
-              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
-            echo "uploaded ${NAME}"
-          done
+        run: gh release upload "${GITHUB_REF_NAME}" dist-macos/*.dmg --clobber
 
   # 3. Windows: tauri-action builds the .msi + .exe and uploads them.
   windows:
